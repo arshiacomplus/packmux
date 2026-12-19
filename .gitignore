@@ -1,0 +1,9 @@
+*.apk
+dist/
+cli/packmux
+examples/*/hello-arm64
+examples/*/sysdash-arm64
+.agent/
+.gemini/
+*.keystore
+!docs/screenshot.png

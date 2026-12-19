@@ -1,0 +1,26 @@
+app:
+  name: SysDash
+  id: io.packmux.sysdash
+  version: 0.1.0
+
+runtime:
+  mode: bundled
+  arch: arm64-v8a
+  entry: ./sysdash-arm64
+  args: []
+  env:
+    TERM: xterm-256color
+
+ui:
+  bg: "#1C1B1A"
+  fg: "#ECE6DC"
+  accent: "#D89A7A"
+  keys:
+    - UP
+    - DOWN
+    - LEFT
+    - RIGHT
+    - ENTER
+    - ESC
+    - TAB
+    - CTRL+C
