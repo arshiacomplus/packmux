@@ -12,10 +12,13 @@ DIST="$ROOT/dist"
 
 if [ -n "${GRADLE_BIN:-}" ]; then
   GRADLE="$GRADLE_BIN"
+elif [ -x "$ROOT/template-app/gradlew" ]; then
+  GRADLE="./gradlew"
 elif command -v gradle >/dev/null 2>&1; then
   GRADLE="$(command -v gradle)"
 else
-  GRADLE="./gradlew"
+  echo "error: neither gradlew nor gradle found" >&2
+  exit 1
 fi
 
 rm -rf "$DIST"
