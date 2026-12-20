@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -39,12 +40,19 @@ type AppConfig struct {
 	Icon    string `yaml:"icon"`
 }
 
+type FileSpec struct {
+	Src  string `yaml:"src"`
+	Dest string `yaml:"dest,omitempty"`
+}
+
 type RuntimeConfig struct {
 	Mode  string            `yaml:"mode"`
 	Arch  string            `yaml:"arch"`
 	Entry string            `yaml:"entry"`
 	Args  []string          `yaml:"args"`
 	Env   map[string]string `yaml:"env"`
+	Files []FileSpec        `yaml:"files,omitempty"`
+	Libs  []string          `yaml:"libs,omitempty"`
 }
 
 type UIConfig struct {
@@ -61,10 +69,11 @@ type Config struct {
 }
 
 type packJSON struct {
-	Name string            `json:"name"`
-	Args []string          `json:"args"`
-	Env  map[string]string `json:"env"`
-	UI   packUIJSON        `json:"ui"`
+	Name       string            `json:"name"`
+	Args       []string          `json:"args"`
+	Env        map[string]string `json:"env"`
+	BundleHash string            `json:"bundle_hash,omitempty"`
+	UI         packUIJSON        `json:"ui"`
 }
 
 type packUIJSON struct {
@@ -95,6 +104,20 @@ func Load(path string) (*Config, error) {
 	}
 	if cfg.App.Icon != "" && !filepath.IsAbs(cfg.App.Icon) {
 		cfg.App.Icon = filepath.Join(baseDir, cfg.App.Icon)
+	}
+	for i := range cfg.Runtime.Files {
+		spec := &cfg.Runtime.Files[i]
+		if spec.Dest == "" && spec.Src != "" {
+			spec.Dest = filepath.Base(spec.Src)
+		}
+		if spec.Src != "" && !filepath.IsAbs(spec.Src) {
+			spec.Src = filepath.Join(baseDir, spec.Src)
+		}
+	}
+	for i, lib := range cfg.Runtime.Libs {
+		if lib != "" && !filepath.IsAbs(lib) {
+			cfg.Runtime.Libs[i] = filepath.Join(baseDir, lib)
+		}
 	}
 
 	if err := validate(&cfg); err != nil {
@@ -151,8 +174,18 @@ func validate(cfg *Config) error {
 	if strings.TrimSpace(cfg.Runtime.Entry) == "" {
 		return errors.New("config: runtime.entry is required")
 	}
-	if err := checkAArch64ELF(cfg.Runtime.Entry); err != nil {
+	if err := checkAArch64ELF("runtime.entry", cfg.Runtime.Entry); err != nil {
 		return err
+	}
+	for i := range cfg.Runtime.Files {
+		if err := validateFileSpec(&cfg.Runtime.Files[i]); err != nil {
+			return err
+		}
+	}
+	for _, lib := range cfg.Runtime.Libs {
+		if err := validateLib(lib); err != nil {
+			return err
+		}
 	}
 	if cfg.App.Icon != "" {
 		info, err := os.Stat(cfg.App.Icon)
@@ -176,43 +209,83 @@ func validate(cfg *Config) error {
 	return nil
 }
 
-func checkAArch64ELF(path string) error {
+func validateFileSpec(spec *FileSpec) error {
+	if strings.TrimSpace(spec.Src) == "" {
+		return errors.New("config: runtime.files[].src is required")
+	}
+	if _, err := os.Stat(spec.Src); err != nil {
+		return fmt.Errorf("config: runtime.files src %s: %w", spec.Src, err)
+	}
+	if strings.TrimSpace(spec.Dest) == "" {
+		return fmt.Errorf("config: runtime.files dest for %s must not be empty", spec.Src)
+	}
+	if filepath.IsAbs(spec.Dest) || strings.HasPrefix(spec.Dest, "/") || strings.HasPrefix(spec.Dest, `\`) {
+		return fmt.Errorf("config: runtime.files dest %q must be a relative path", spec.Dest)
+	}
+	normalized := filepath.ToSlash(spec.Dest)
+	for _, seg := range strings.Split(normalized, "/") {
+		if seg == ".." {
+			return fmt.Errorf("config: runtime.files dest %q must not contain '..'", spec.Dest)
+		}
+	}
+	cleaned := path.Clean(normalized)
+	if cleaned == "." || cleaned == ".." || strings.HasPrefix(cleaned, "../") || strings.HasPrefix(cleaned, "/") {
+		return fmt.Errorf("config: runtime.files dest %q must be a clean relative path", spec.Dest)
+	}
+	spec.Dest = cleaned
+	return nil
+}
+
+func validateLib(libPath string) error {
+	if strings.TrimSpace(libPath) == "" {
+		return errors.New("config: runtime.libs entry must not be empty")
+	}
+	base := filepath.Base(libPath)
+	// Android PackageManager only extracts native libraries named lib*.so.
+	if !strings.HasPrefix(base, "lib") || !strings.HasSuffix(base, ".so") || len(base) <= len("lib.so") {
+		return fmt.Errorf("config: runtime.libs %q must match lib*.so", base)
+	}
+	return checkAArch64ELF("runtime.libs", libPath)
+}
+
+func checkAArch64ELF(field, path string) error {
 	info, err := os.Stat(path)
 	if err != nil {
-		return fmt.Errorf("config: runtime.entry %s: %w", path, err)
+		return fmt.Errorf("config: %s %s: %w", field, path, err)
 	}
 	if info.IsDir() {
-		return fmt.Errorf("config: runtime.entry %s is a directory", path)
+		return fmt.Errorf("config: %s %s is a directory", field, path)
 	}
 
 	f, err := os.Open(path)
 	if err != nil {
-		return fmt.Errorf("open runtime.entry %s: %w", path, err)
+		return fmt.Errorf("open %s %s: %w", field, path, err)
 	}
 	defer f.Close()
 
 	var hdr [20]byte
 	n, err := f.Read(hdr[:])
 	if err != nil || n < len(hdr) {
-		return fmt.Errorf("config: runtime.entry %s is too small to be an ELF binary", path)
+		return fmt.Errorf("config: %s %s is too small to be an ELF binary", field, path)
 	}
 	if string(hdr[0:4]) != "\x7fELF" {
-		return fmt.Errorf("config: runtime.entry %s is not an ELF binary", path)
+		return fmt.Errorf("config: %s %s is not an ELF binary", field, path)
 	}
 	if hdr[4] != 2 || hdr[5] != 1 {
-		return fmt.Errorf("config: runtime.entry %s must be 64-bit little-endian ELF", path)
+		return fmt.Errorf("config: %s %s must be 64-bit little-endian ELF", field, path)
 	}
 	if machine := binary.LittleEndian.Uint16(hdr[18:20]); machine != elfMachineARM {
-		return fmt.Errorf("config: runtime.entry %s has ELF machine 0x%x, expected 0x%x (aarch64)", path, machine, elfMachineARM)
+		return fmt.Errorf("config: %s %s has ELF machine 0x%x, expected 0x%x (aarch64)", field, path, machine, elfMachineARM)
 	}
 	return nil
 }
 
-func (c *Config) PackJSON() ([]byte, error) {
+func (c *Config) PackJSON(bundleHash string) ([]byte, error) {
 	payload := packJSON{
-		Name: c.App.Name,
-		Args: c.Runtime.Args,
-		Env:  c.Runtime.Env,
+		Name:       c.App.Name,
+		Args:       c.Runtime.Args,
+		Env:        c.Runtime.Env,
+		BundleHash: bundleHash,
 		UI: packUIJSON{
 			Bg:     c.UI.Bg,
 			Fg:     c.UI.Fg,

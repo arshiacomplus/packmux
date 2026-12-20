@@ -1,0 +1,150 @@
+package config
+
+import (
+	"encoding/binary"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func writeFakeELF(t *testing.T, path string, eType, machine uint16) {
+	t.Helper()
+	var hdr [64]byte
+	copy(hdr[0:4], "\x7fELF")
+	hdr[4] = 2 // ELFCLASS64
+	hdr[5] = 1 // ELFDATA2LSB
+	hdr[6] = 1 // EV_CURRENT
+	binary.LittleEndian.PutUint16(hdr[16:18], eType)
+	binary.LittleEndian.PutUint16(hdr[18:20], machine)
+	if err := os.WriteFile(path, hdr[:], 0o755); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRuntimeFilesValidation(t *testing.T) {
+	dir := t.TempDir()
+	entry := filepath.Join(dir, "app-arm64")
+	writeFakeELF(t, entry, 2, elfMachineARM)
+
+	filePath := filepath.Join(dir, "motd.txt")
+	if err := os.WriteFile(filePath, []byte("hello"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	subDir := filepath.Join(dir, "data")
+	if err := os.MkdirAll(subDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	writeCfg := func(filesYAML string) string {
+		p := filepath.Join(dir, "packmux.yaml")
+		content := "app:\n  name: Test\n  id: io.packmux.test\n  version: 0.2.0\nruntime:\n  entry: ./app-arm64\n  files:\n" + filesYAML
+		if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+
+	t.Run("valid file default dest and dir", func(t *testing.T) {
+		p := writeCfg("    - src: ./motd.txt\n    - src: ./data\n      dest: cfg/data\n")
+		cfg, err := Load(p)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if cfg.Runtime.Files[0].Dest != "motd.txt" {
+			t.Fatalf("got default dest %q, want motd.txt", cfg.Runtime.Files[0].Dest)
+		}
+		if cfg.Runtime.Files[1].Dest != "cfg/data" {
+			t.Fatalf("got dest %q, want cfg/data", cfg.Runtime.Files[1].Dest)
+		}
+	})
+
+	for _, bad := range []string{"../escape", "a/../../b", "/abs/path", "."} {
+		t.Run("reject dest "+bad, func(t *testing.T) {
+			p := writeCfg("    - src: ./motd.txt\n      dest: " + bad + "\n")
+			if _, err := Load(p); err == nil {
+				t.Fatalf("expected error for dest %q", bad)
+			}
+		})
+	}
+
+	t.Run("reject missing src", func(t *testing.T) {
+		p := writeCfg("    - src: ./missing.txt\n")
+		if _, err := Load(p); err == nil {
+			t.Fatal("expected error for missing src")
+		}
+	})
+}
+
+func TestRuntimeLibsValidation(t *testing.T) {
+	dir := t.TempDir()
+	entry := filepath.Join(dir, "app-arm64")
+	writeFakeELF(t, entry, 2, elfMachineARM)
+
+	soDyn := filepath.Join(dir, "libfoo.so")
+	writeFakeELF(t, soDyn, 3, elfMachineARM) // ET_DYN
+
+	soExec := filepath.Join(dir, "libbar.so")
+	writeFakeELF(t, soExec, 2, elfMachineARM) // ET_EXEC
+
+	badName := filepath.Join(dir, "foo.so")
+	writeFakeELF(t, badName, 3, elfMachineARM)
+
+	badArch := filepath.Join(dir, "libx86.so")
+	writeFakeELF(t, badArch, 3, 0x003E)
+
+	writeCfg := func(libsYAML string) string {
+		p := filepath.Join(dir, "packmux.yaml")
+		content := "app:\n  name: Test\n  id: io.packmux.test\n  version: 0.2.0\nruntime:\n  entry: ./app-arm64\n  libs:\n" + libsYAML
+		if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+
+	t.Run("accept ET_DYN and ET_EXEC aarch64 lib*.so", func(t *testing.T) {
+		p := writeCfg("    - ./libfoo.so\n    - ./libbar.so\n")
+		if _, err := Load(p); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+	})
+
+	t.Run("reject non-lib*.so filename", func(t *testing.T) {
+		p := writeCfg("    - ./foo.so\n")
+		_, err := Load(p)
+		if err == nil || !strings.Contains(err.Error(), "lib*.so") {
+			t.Fatalf("expected lib*.so error, got %v", err)
+		}
+	})
+
+	t.Run("reject non-aarch64 ELF", func(t *testing.T) {
+		p := writeCfg("    - ./libx86.so\n")
+		if _, err := Load(p); err == nil {
+			t.Fatal("expected error for non-aarch64 lib")
+		}
+	})
+}
+
+func TestPackJSONBundleHash(t *testing.T) {
+	cfg := &Config{
+		App:     AppConfig{Name: "Test", ID: "io.packmux.test", Version: "0.2.0"},
+		Runtime: RuntimeConfig{Args: []string{"-v"}, Env: map[string]string{"TERM": "xterm-256color"}},
+		UI:      UIConfig{Bg: defaultBg, Fg: defaultFg, Accent: defaultAccent, Keys: defaultKeys},
+	}
+
+	empty, err := cfg.PackJSON("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(empty), "bundle_hash") {
+		t.Fatalf("expected bundle_hash omitted when empty, got %s", empty)
+	}
+
+	withHash, err := cfg.PackJSON("abc123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(withHash), `"bundle_hash": "abc123"`) {
+		t.Fatalf("expected bundle_hash in output, got %s", withHash)
+	}
+}

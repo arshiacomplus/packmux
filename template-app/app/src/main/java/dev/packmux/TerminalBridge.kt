@@ -33,6 +33,13 @@ fun applyTerminalPalette(ui: PackUiConfig) {
 fun buildTerminalEnv(context: Context, extraEnv: Map<String, String>): Array<String> {
     val merged = LinkedHashMap<String, String>(extraEnv)
     merged.putIfAbsent("TERM", "xterm-256color")
+    val nativeLibDir = context.applicationInfo.nativeLibraryDir
+    val existingLd = merged["LD_LIBRARY_PATH"]
+    merged["LD_LIBRARY_PATH"] = if (existingLd.isNullOrEmpty()) {
+        nativeLibDir
+    } else {
+        "$nativeLibDir:$existingLd"
+    }
     merged["HOME"] = context.filesDir.absolutePath
     merged["TMPDIR"] = context.cacheDir.absolutePath
     return merged.entries.map { (k, v) -> "$k=$v" }.toTypedArray()

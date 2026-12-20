@@ -16,6 +16,7 @@ data class PackConfig(
     val name: String,
     val args: List<String>,
     val env: Map<String, String>,
+    val bundleHash: String,
     val ui: PackUiConfig,
 )
 
@@ -38,6 +39,8 @@ fun loadPackConfig(context: Context): PackConfig {
         }
     }
 
+    val bundleHash = root.optString("bundle_hash", "")
+
     val uiObj = root.getJSONObject("ui")
     val bg = parseColor(uiObj, "bg")
     val fg = parseColor(uiObj, "fg")
@@ -51,6 +54,7 @@ fun loadPackConfig(context: Context): PackConfig {
         name = name,
         args = args,
         env = env,
+        bundleHash = bundleHash,
         ui = PackUiConfig(bg = bg, fg = fg, accent = accent, keys = keys),
     )
 }

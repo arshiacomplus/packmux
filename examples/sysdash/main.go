@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
@@ -103,12 +104,14 @@ func (s *state) currentItems() []item {
 			{"CPUs", fmt.Sprintf("%d", runtime.NumCPU())},
 			{"Go", runtime.Version()},
 			{"PID", fmt.Sprintf("%d", os.Getpid())},
+			{"MOTD", readMotd()},
 			{"Updated", s.refreshed.Format("15:04:05")},
 		}
 	case 1:
 		return []item{
 			{"HOME", envOrUnset("HOME")},
 			{"TMPDIR", envOrUnset("TMPDIR")},
+			{"LD_LIB", envOrUnset("LD_LIBRARY_PATH")},
 			{"TERM", envOrUnset("TERM")},
 			{"CWD", s.cwd},
 			{"UID", fmt.Sprintf("%d", os.Getuid())},
@@ -130,6 +133,18 @@ func envOrUnset(key string) string {
 		return v
 	}
 	return "(unset)"
+}
+
+func readMotd() string {
+	home := os.Getenv("HOME")
+	if home == "" {
+		return "(no HOME)"
+	}
+	data, err := os.ReadFile(filepath.Join(home, "motd.txt"))
+	if err != nil {
+		return "(missing)"
+	}
+	return strings.TrimSpace(string(data))
 }
 
 func fit(s string, width int) string {
@@ -178,7 +193,7 @@ func render(s *state) {
 	// Header box
 	b.WriteString(boxLine("╭", "─", "╮", inner) + "\r\n")
 	title := " SysDash"
-	tag := "v0.1.0 "
+	tag := "v0.2.0 "
 	gap := inner - utf8.RuneCountInString(title) - utf8.RuneCountInString(tag)
 	if gap < 1 {
 		gap = 1

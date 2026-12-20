@@ -51,8 +51,12 @@ runtime:
   arch: arm64-v8a        # default: arm64-v8a
   entry: ./sysdash-arm64 # required; verified as 64-bit little-endian ELF (EM_AARCH64)
   args: []               # optional
-  env:                   # optional; HOME and TMPDIR are always injected at runtime
+  env:                   # optional; HOME, TMPDIR, and LD_LIBRARY_PATH are set at runtime
     TERM: xterm-256color
+  files:                 # optional; extracted into $HOME when bundle_hash changes
+    - src: ./motd.txt
+      dest: motd.txt     # optional; relative path under $HOME (defaults to basename)
+  libs: []               # optional; aarch64 lib*.so copied to nativeLibraryDir (0755)
 
 ui:
   bg: "#1C1B1A"

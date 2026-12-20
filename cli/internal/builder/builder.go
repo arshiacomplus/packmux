@@ -2,14 +2,19 @@ package builder
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
 	"encoding/xml"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 
 	"github.com/arshiacomplus/packmux/internal/config"
@@ -19,6 +24,10 @@ import (
 const templatePackage = "dev.packmux"
 
 var (
+	reservedLibs = map[string]bool{
+		"libpackmux_entry.so": true,
+		"libtermux.so":        true,
+	}
 	appTagRe        = regexp.MustCompile(`<application\b[^>]*>`)
 	labelAttrRe     = regexp.MustCompile(`\bandroid:label="[^"]*"`)
 	iconAttrRe      = regexp.MustCompile(`\bandroid:icon="[^"]*"`)
@@ -50,13 +59,26 @@ func Build(cfg *config.Config, templateAPK, outputAPK string, signOpts signer.Op
 		return err
 	}
 
-	packJSON, err := cfg.PackJSON()
-	if err != nil {
-		return fmt.Errorf("marshal packmux.json: %w", err)
-	}
 	assetsDir := filepath.Join(decodedDir, "assets")
 	if err := os.MkdirAll(assetsDir, 0o755); err != nil {
 		return fmt.Errorf("create assets dir: %w", err)
+	}
+
+	var bundleHash string
+	if len(cfg.Runtime.Files) > 0 {
+		bundleDir := filepath.Join(assetsDir, "bundle")
+		if err := copyBundleFiles(cfg.Runtime.Files, bundleDir); err != nil {
+			return err
+		}
+		bundleHash, err = hashDir(bundleDir)
+		if err != nil {
+			return fmt.Errorf("hash bundle: %w", err)
+		}
+	}
+
+	packJSON, err := cfg.PackJSON(bundleHash)
+	if err != nil {
+		return fmt.Errorf("marshal packmux.json: %w", err)
 	}
 	if err := os.WriteFile(filepath.Join(assetsDir, "packmux.json"), packJSON, 0o644); err != nil {
 		return fmt.Errorf("write packmux.json: %w", err)
@@ -69,6 +91,9 @@ func Build(cfg *config.Config, templateAPK, outputAPK string, signOpts signer.Op
 	entryDst := filepath.Join(libDir, "libpackmux_entry.so")
 	if err := copyFile(cfg.Runtime.Entry, entryDst, 0o755); err != nil {
 		return fmt.Errorf("copy runtime entry: %w", err)
+	}
+	if err := copyLibs(cfg.Runtime.Libs, libDir); err != nil {
+		return err
 	}
 
 	if cfg.App.Icon != "" {
@@ -87,6 +112,120 @@ func Build(cfg *config.Config, templateAPK, outputAPK string, signOpts signer.Op
 	}
 
 	return signer.AlignAndSign(unsignedAPK, outputAPK, signOpts)
+}
+
+func copyBundleFiles(files []config.FileSpec, bundleDir string) error {
+	for _, spec := range files {
+		info, err := os.Stat(spec.Src)
+		if err != nil {
+			return fmt.Errorf("stat bundle src %s: %w", spec.Src, err)
+		}
+		dst := filepath.Join(bundleDir, filepath.FromSlash(spec.Dest))
+		if info.IsDir() {
+			if err := copyDir(spec.Src, dst); err != nil {
+				return fmt.Errorf("copy bundle dir %s: %w", spec.Src, err)
+			}
+			continue
+		}
+		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+			return fmt.Errorf("create bundle parent dir: %w", err)
+		}
+		if err := copyFile(spec.Src, dst, info.Mode().Perm()); err != nil {
+			return fmt.Errorf("copy bundle file %s: %w", spec.Src, err)
+		}
+	}
+	return nil
+}
+
+func copyDir(src, dst string) error {
+	return filepath.WalkDir(src, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(src, p)
+		if err != nil {
+			return err
+		}
+		target := filepath.Join(dst, rel)
+		if d.IsDir() {
+			return os.MkdirAll(target, 0o755)
+		}
+		if d.Type()&os.ModeSymlink != 0 {
+			return fmt.Errorf("symlinks are not supported in runtime.files: %s", p)
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			return err
+		}
+		return copyFile(p, target, info.Mode().Perm())
+	})
+}
+
+func hashDir(root string) (string, error) {
+	var paths []string
+	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			return nil
+		}
+		rel, err := filepath.Rel(root, p)
+		if err != nil {
+			return err
+		}
+		paths = append(paths, filepath.ToSlash(rel))
+		return nil
+	})
+	if err != nil {
+		return "", err
+	}
+	sort.Strings(paths)
+
+	h := sha256.New()
+	var lenBuf [8]byte
+	for _, rel := range paths {
+		full := filepath.Join(root, filepath.FromSlash(rel))
+		info, err := os.Stat(full)
+		if err != nil {
+			return "", err
+		}
+		h.Write([]byte(rel))
+		h.Write([]byte{0})
+		binary.LittleEndian.PutUint64(lenBuf[:], uint64(info.Size()))
+		h.Write(lenBuf[:])
+		f, err := os.Open(full)
+		if err != nil {
+			return "", err
+		}
+		if _, err := io.Copy(h, f); err != nil {
+			f.Close()
+			return "", err
+		}
+		f.Close()
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+func copyLibs(libs []string, libDir string) error {
+	seen := make(map[string]bool, len(libs))
+	for _, lib := range libs {
+		base := filepath.Base(lib)
+		if reservedLibs[base] {
+			return fmt.Errorf("runtime.libs %q collides with reserved library", base)
+		}
+		if seen[base] {
+			return fmt.Errorf("runtime.libs contains duplicate library %q", base)
+		}
+		seen[base] = true
+		if err := copyFile(lib, filepath.Join(libDir, base), 0o755); err != nil {
+			return fmt.Errorf("copy runtime lib %s: %w", base, err)
+		}
+	}
+	return nil
 }
 
 func patchManifest(path string, cfg *config.Config) error {

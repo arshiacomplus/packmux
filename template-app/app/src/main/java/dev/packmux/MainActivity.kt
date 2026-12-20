@@ -46,6 +46,7 @@ class MainActivity : Activity() {
             )
         }
 
+        extractBundleIfNeeded(this, config.bundleHash)
         val bridge = TerminalBridge(this, terminalView, textSizePx)
         val termSession = createPackSession(this, config, bridge)
         session = termSession
