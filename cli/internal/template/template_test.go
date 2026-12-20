@@ -1,6 +1,9 @@
 package template
 
 import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
 	"crypto/sha256"
 	"encoding/hex"
 	"net/http"
@@ -133,5 +136,121 @@ func TestResolveEnvOverride(t *testing.T) {
 	t.Setenv("PACKMUX_TEMPLATE", filepath.Join(dir, "missing.apk"))
 	if _, err := Resolve("v0.1.0"); err == nil {
 		t.Fatal("expected error for missing PACKMUX_TEMPLATE")
+	}
+}
+
+func makeProotTarGz(t *testing.T, files map[string]string) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	gzw := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gzw)
+	for name, content := range files {
+		hdr := &tar.Header{
+			Name:     name,
+			Mode:     0o755,
+			Size:     int64(len(content)),
+			Typeflag: tar.TypeReg,
+		}
+		if err := tw.WriteHeader(hdr); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tw.Write([]byte(content)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := gzw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func TestDownloadAndExtractProotSuccess(t *testing.T) {
+	files := map[string]string{
+		"libproot.so":         "proot-bin",
+		"libproot_loader.so":  "loader-bin",
+		"libtalloc.so":        "talloc-bin",
+		"libandroid-shmem.so": "shmem-bin",
+	}
+	archive := makeProotTarGz(t, files)
+	digest := sha256.Sum256(archive)
+	archiveName := "packmux-proot-arm64-v8a.tar.gz"
+	sums := hex.EncodeToString(digest[:]) + "  " + archiveName + "\n"
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/" + checksumsName:
+			_, _ = w.Write([]byte(sums))
+		case "/" + archiveName:
+			_, _ = w.Write(archive)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	parent := t.TempDir()
+	dstDir := filepath.Join(parent, "proot-arm64-v8a")
+	if err := downloadAndExtractProot(srv.URL, archiveName, dstDir); err != nil {
+		t.Fatalf("downloadAndExtractProot failed: %v", err)
+	}
+
+	for name, want := range files {
+		p := filepath.Join(dstDir, name)
+		got, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatalf("read %s: %v", name, err)
+		}
+		if string(got) != want {
+			t.Fatalf("%s: got %q, want %q", name, got, want)
+		}
+		info, err := os.Stat(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Mode().Perm()&0o111 == 0 {
+			t.Fatalf("%s: expected executable mode, got %o", name, info.Mode().Perm())
+		}
+	}
+
+	entries, err := os.ReadDir(parent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != "proot-arm64-v8a" {
+		t.Fatalf("unexpected entries left in cache parent: %v", entries)
+	}
+}
+
+func TestDownloadAndExtractProotMismatch(t *testing.T) {
+	archiveName := "packmux-proot-arm64-v8a.tar.gz"
+	wrongSum := strings.Repeat("0", 64)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/" + checksumsName:
+			_, _ = w.Write([]byte(wrongSum + "  " + archiveName + "\n"))
+		case "/" + archiveName:
+			_, _ = w.Write([]byte("corrupted"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	parent := t.TempDir()
+	dstDir := filepath.Join(parent, "proot-arm64-v8a")
+	err := downloadAndExtractProot(srv.URL, archiveName, dstDir)
+	if err == nil || !strings.Contains(err.Error(), "checksum mismatch") {
+		t.Fatalf("expected checksum mismatch error, got %v", err)
+	}
+
+	entries, err := os.ReadDir(parent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("expected empty parent dir after mismatch, found %v", entries)
 	}
 }

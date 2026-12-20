@@ -2,6 +2,7 @@ package config
 
 import (
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,6 +16,9 @@ import (
 )
 
 const (
+	DefaultAlpineRootfsURL    = "https://dl-cdn.alpinelinux.org/alpine/v3.21/releases/aarch64/alpine-minirootfs-3.21.10-aarch64.tar.gz"
+	DefaultAlpineRootfsSHA256 = "fc957a820e80660eec7c1dde2b619385f153f1c04d0eb537449eb6b6c24ba107"
+
 	defaultMode   = "bundled"
 	defaultArch   = "arm64-v8a"
 	defaultBg     = "#1C1B1A"
@@ -30,6 +34,7 @@ var (
 		"ENTER": true, "ESC": true, "TAB": true, "CTRL+C": true,
 	}
 	pkgNameRe  = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+$`)
+	apkPkgRe   = regexp.MustCompile(`^[A-Za-z0-9_.+~-]+$`)
 	hexColorRe = regexp.MustCompile(`^#([0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})$`)
 )
 
@@ -45,14 +50,23 @@ type FileSpec struct {
 	Dest string `yaml:"dest,omitempty"`
 }
 
+type AlpineConfig struct {
+	RootfsURL    string   `yaml:"rootfs_url,omitempty" json:"rootfs_url"`
+	RootfsSHA256 string   `yaml:"rootfs_sha256,omitempty" json:"rootfs_sha256,omitempty"`
+	Packages     []string `yaml:"packages,omitempty" json:"packages,omitempty"`
+	Setup        []string `yaml:"setup,omitempty" json:"setup,omitempty"`
+	Cmd          []string `yaml:"cmd,omitempty" json:"cmd"`
+}
+
 type RuntimeConfig struct {
-	Mode  string            `yaml:"mode"`
-	Arch  string            `yaml:"arch"`
-	Entry string            `yaml:"entry"`
-	Args  []string          `yaml:"args"`
-	Env   map[string]string `yaml:"env"`
-	Files []FileSpec        `yaml:"files,omitempty"`
-	Libs  []string          `yaml:"libs,omitempty"`
+	Mode   string            `yaml:"mode"`
+	Arch   string            `yaml:"arch"`
+	Entry  string            `yaml:"entry,omitempty"`
+	Args   []string          `yaml:"args"`
+	Env    map[string]string `yaml:"env"`
+	Files  []FileSpec        `yaml:"files,omitempty"`
+	Libs   []string          `yaml:"libs,omitempty"`
+	Alpine *AlpineConfig     `yaml:"alpine,omitempty"`
 }
 
 type UIConfig struct {
@@ -70,9 +84,11 @@ type Config struct {
 
 type packJSON struct {
 	Name       string            `json:"name"`
+	Mode       string            `json:"mode"`
 	Args       []string          `json:"args"`
 	Env        map[string]string `json:"env"`
 	BundleHash string            `json:"bundle_hash,omitempty"`
+	Alpine     *AlpineConfig     `json:"alpine,omitempty"`
 	UI         packUIJSON        `json:"ui"`
 }
 
@@ -141,6 +157,14 @@ func applyDefaults(cfg *Config) {
 	} else if _, ok := cfg.Runtime.Env["TERM"]; !ok {
 		cfg.Runtime.Env["TERM"] = "xterm-256color"
 	}
+	if cfg.Runtime.Mode == "alpine" && cfg.Runtime.Alpine != nil {
+		if cfg.Runtime.Alpine.RootfsURL == "" {
+			cfg.Runtime.Alpine.RootfsURL = DefaultAlpineRootfsURL
+			if cfg.Runtime.Alpine.RootfsSHA256 == "" {
+				cfg.Runtime.Alpine.RootfsSHA256 = DefaultAlpineRootfsSHA256
+			}
+		}
+	}
 	if cfg.UI.Bg == "" {
 		cfg.UI.Bg = defaultBg
 	}
@@ -165,18 +189,32 @@ func validate(cfg *Config) error {
 	if strings.TrimSpace(cfg.App.Version) == "" {
 		return errors.New("config: app.version is required")
 	}
-	if cfg.Runtime.Mode != "bundled" {
-		return fmt.Errorf("config: unsupported runtime.mode %q (only 'bundled' is supported)", cfg.Runtime.Mode)
-	}
 	if cfg.Runtime.Arch != "arm64-v8a" {
 		return fmt.Errorf("config: unsupported runtime.arch %q (only 'arm64-v8a' is supported)", cfg.Runtime.Arch)
 	}
-	if strings.TrimSpace(cfg.Runtime.Entry) == "" {
-		return errors.New("config: runtime.entry is required")
+
+	switch cfg.Runtime.Mode {
+	case "bundled":
+		if cfg.Runtime.Alpine != nil {
+			return errors.New("config: runtime.alpine is only valid when runtime.mode is 'alpine'")
+		}
+		if strings.TrimSpace(cfg.Runtime.Entry) == "" {
+			return errors.New("config: runtime.entry is required for bundled mode")
+		}
+		if err := checkAArch64ELF("runtime.entry", cfg.Runtime.Entry); err != nil {
+			return err
+		}
+	case "alpine":
+		if strings.TrimSpace(cfg.Runtime.Entry) != "" {
+			return errors.New("config: runtime.entry must not be set when runtime.mode is 'alpine' (use runtime.alpine.cmd)")
+		}
+		if err := validateAlpine(cfg.Runtime.Alpine); err != nil {
+			return err
+		}
+	default:
+		return fmt.Errorf("config: unsupported runtime.mode %q (expected 'bundled' or 'alpine')", cfg.Runtime.Mode)
 	}
-	if err := checkAArch64ELF("runtime.entry", cfg.Runtime.Entry); err != nil {
-		return err
-	}
+
 	for i := range cfg.Runtime.Files {
 		if err := validateFileSpec(&cfg.Runtime.Files[i]); err != nil {
 			return err
@@ -204,6 +242,39 @@ func validate(cfg *Config) error {
 	for _, key := range cfg.UI.Keys {
 		if !validKeys[key] {
 			return fmt.Errorf("config: unsupported ui.keys entry %q", key)
+		}
+	}
+	return nil
+}
+
+func validateAlpine(a *AlpineConfig) error {
+	if a == nil {
+		return errors.New("config: runtime.alpine is required when runtime.mode is 'alpine'")
+	}
+	if len(a.Cmd) == 0 {
+		return errors.New("config: runtime.alpine.cmd is required when runtime.mode is 'alpine'")
+	}
+	for _, arg := range a.Cmd {
+		if arg == "" {
+			return errors.New("config: runtime.alpine.cmd entries must not be empty")
+		}
+	}
+	if !strings.HasPrefix(a.RootfsURL, "https://") && !strings.HasPrefix(a.RootfsURL, "http://") {
+		return fmt.Errorf("config: invalid runtime.alpine.rootfs_url %q (expected http:// or https://)", a.RootfsURL)
+	}
+	if a.RootfsSHA256 != "" {
+		sum := strings.ToLower(a.RootfsSHA256)
+		if len(sum) != 64 {
+			return fmt.Errorf("config: invalid runtime.alpine.rootfs_sha256 %q (expected 64 hex chars)", a.RootfsSHA256)
+		}
+		if _, err := hex.DecodeString(sum); err != nil {
+			return fmt.Errorf("config: invalid runtime.alpine.rootfs_sha256 %q", a.RootfsSHA256)
+		}
+		a.RootfsSHA256 = sum
+	}
+	for _, pkg := range a.Packages {
+		if !apkPkgRe.MatchString(pkg) {
+			return fmt.Errorf("config: invalid runtime.alpine.packages entry %q", pkg)
 		}
 	}
 	return nil
@@ -283,9 +354,11 @@ func checkAArch64ELF(field, path string) error {
 func (c *Config) PackJSON(bundleHash string) ([]byte, error) {
 	payload := packJSON{
 		Name:       c.App.Name,
+		Mode:       c.Runtime.Mode,
 		Args:       c.Runtime.Args,
 		Env:        c.Runtime.Env,
 		BundleHash: bundleHash,
+		Alpine:     c.Runtime.Alpine,
 		UI: packUIJSON{
 			Bg:     c.UI.Bg,
 			Fg:     c.UI.Fg,

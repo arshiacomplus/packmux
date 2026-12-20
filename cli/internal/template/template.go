@@ -1,6 +1,8 @@
 package template
 
 import (
+	"archive/tar"
+	"compress/gzip"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -18,10 +20,18 @@ const (
 	releaseBaseURL = "https://github.com/arshiacomplus/packmux/releases"
 )
 
-var LocalRelPaths = []string{
-	"template-app/app/build/outputs/apk/release/app-release-unsigned.apk",
-	"template-app/app/build/outputs/apk/debug/app-debug.apk",
-}
+var (
+	LocalRelPaths = []string{
+		"template-app/app/build/outputs/apk/release/app-release-unsigned.apk",
+		"template-app/app/build/outputs/apk/debug/app-debug.apk",
+	}
+	ProotLibNames = []string{
+		"libproot.so",
+		"libproot_loader.so",
+		"libtalloc.so",
+		"libandroid-shmem.so",
+	}
+)
 
 func tagForVersion(version string) string {
 	if version == "" || version == "dev" {
@@ -43,6 +53,14 @@ func CachePath(version string) (string, error) {
 		return "", fmt.Errorf("resolve user cache dir: %w", err)
 	}
 	return filepath.Join(cacheDir, "packmux", tagForVersion(version), assetName), nil
+}
+
+func ProotCacheDir(arch string) (string, error) {
+	cacheDir, err := os.UserCacheDir()
+	if err != nil {
+		return "", fmt.Errorf("resolve user cache dir: %w", err)
+	}
+	return filepath.Join(cacheDir, "packmux", "proot-"+arch), nil
 }
 
 func FindLocal() string {
@@ -97,20 +115,58 @@ func Resolve(version string) (string, error) {
 	return dst, nil
 }
 
+func ResolveProot(arch, version string) (string, error) {
+	if envDir := os.Getenv("PACKMUX_PROOT_DIR"); envDir != "" {
+		if err := CheckProotDir(envDir); err != nil {
+			return "", fmt.Errorf("PACKMUX_PROOT_DIR: %w", err)
+		}
+		return envDir, nil
+	}
+
+	cacheDir, err := ProotCacheDir(arch)
+	if err != nil {
+		return "", err
+	}
+	if CheckProotDir(cacheDir) == nil {
+		return cacheDir, nil
+	}
+
+	if dir, err := os.Getwd(); err == nil {
+		for {
+			candidate := filepath.Join(dir, "dist", "proot-"+arch)
+			if CheckProotDir(candidate) == nil {
+				return candidate, nil
+			}
+			parent := filepath.Dir(dir)
+			if parent == dir {
+				break
+			}
+			dir = parent
+		}
+	}
+
+	tag := tagForVersion(version)
+	archiveName := "packmux-proot-" + arch + ".tar.gz"
+	fmt.Fprintf(os.Stderr, "downloading proot runtime (%s, %s)...\n", arch, tag)
+	if err := downloadAndExtractProot(baseURLForVersion(version), archiveName, cacheDir); err != nil {
+		return "", err
+	}
+	return cacheDir, nil
+}
+
+func CheckProotDir(dir string) error {
+	for _, name := range ProotLibNames {
+		info, err := os.Stat(filepath.Join(dir, name))
+		if err != nil || info.IsDir() {
+			return fmt.Errorf("missing %s in %s", name, dir)
+		}
+	}
+	return nil
+}
+
 func downloadAndVerify(baseURL, dst string) error {
 	client := &http.Client{Timeout: 2 * time.Minute}
-
-	sumsBody, err := httpGet(client, baseURL+"/"+checksumsName)
-	if err != nil {
-		return fmt.Errorf("fetch %s: %w", checksumsName, err)
-	}
-	sumsData, err := io.ReadAll(io.LimitReader(sumsBody, 1<<20))
-	sumsBody.Close()
-	if err != nil {
-		return fmt.Errorf("read %s: %w", checksumsName, err)
-	}
-
-	expected, err := LookupChecksum(string(sumsData), assetName)
+	expected, err := fetchExpectedChecksum(client, baseURL, assetName)
 	if err != nil {
 		return err
 	}
@@ -132,29 +188,160 @@ func downloadAndVerify(baseURL, dst string) error {
 		}
 	}()
 
-	apkBody, err := httpGet(client, baseURL+"/"+assetName)
-	if err != nil {
-		return fmt.Errorf("fetch %s: %w", assetName, err)
-	}
-	defer apkBody.Close()
-
-	hasher := sha256.New()
-	if _, err := io.Copy(io.MultiWriter(tmp, hasher), apkBody); err != nil {
-		return fmt.Errorf("download %s: %w", assetName, err)
+	if err := downloadVerifiedFile(client, baseURL+"/"+assetName, assetName, expected, tmp); err != nil {
+		return err
 	}
 	if err := tmp.Close(); err != nil {
 		return fmt.Errorf("close temp file: %w", err)
 	}
-
-	actual := hex.EncodeToString(hasher.Sum(nil))
-	if !strings.EqualFold(actual, expected) {
-		return fmt.Errorf("checksum mismatch for %s: got %s, expected %s", assetName, actual, expected)
-	}
-
 	if err := os.Rename(tmpPath, dst); err != nil {
 		return fmt.Errorf("install cached template: %w", err)
 	}
 	keep = true
+	return nil
+}
+
+func downloadAndExtractProot(baseURL, archiveName, dstDir string) error {
+	client := &http.Client{Timeout: 2 * time.Minute}
+	expected, err := fetchExpectedChecksum(client, baseURL, archiveName)
+	if err != nil {
+		return err
+	}
+
+	parent := filepath.Dir(dstDir)
+	if err := os.MkdirAll(parent, 0o755); err != nil {
+		return fmt.Errorf("create proot cache parent dir: %w", err)
+	}
+
+	stageDir, err := os.MkdirTemp(parent, "proot-*.tmp")
+	if err != nil {
+		return fmt.Errorf("create proot staging dir: %w", err)
+	}
+	keep := false
+	defer func() {
+		if !keep {
+			os.RemoveAll(stageDir)
+		}
+	}()
+
+	archivePath := filepath.Join(stageDir, archiveName)
+	archiveFile, err := os.Create(archivePath)
+	if err != nil {
+		return fmt.Errorf("create temp archive: %w", err)
+	}
+	if err := downloadVerifiedFile(client, baseURL+"/"+archiveName, archiveName, expected, archiveFile); err != nil {
+		archiveFile.Close()
+		return err
+	}
+	if err := archiveFile.Close(); err != nil {
+		return fmt.Errorf("close temp archive: %w", err)
+	}
+
+	if err := extractFlatProotTarGz(archivePath, stageDir); err != nil {
+		return err
+	}
+	if err := os.Remove(archivePath); err != nil {
+		return fmt.Errorf("remove temp archive: %w", err)
+	}
+	if err := CheckProotDir(stageDir); err != nil {
+		return fmt.Errorf("incomplete proot archive %s: %w", archiveName, err)
+	}
+
+	// Remove any partial previous cache directory before atomic rename into place.
+	if err := os.RemoveAll(dstDir); err != nil {
+		return fmt.Errorf("clear stale proot cache: %w", err)
+	}
+	if err := os.Rename(stageDir, dstDir); err != nil {
+		return fmt.Errorf("install proot cache: %w", err)
+	}
+	keep = true
+	return nil
+}
+
+func extractFlatProotTarGz(archivePath, dstDir string) error {
+	allowed := make(map[string]bool, len(ProotLibNames))
+	for _, name := range ProotLibNames {
+		allowed[name] = true
+	}
+
+	f, err := os.Open(archivePath)
+	if err != nil {
+		return fmt.Errorf("open proot archive: %w", err)
+	}
+	defer f.Close()
+
+	gzr, err := gzip.NewReader(f)
+	if err != nil {
+		return fmt.Errorf("open proot gzip stream: %w", err)
+	}
+	defer gzr.Close()
+
+	tr := tar.NewReader(gzr)
+	for {
+		hdr, err := tr.Next()
+		if err == io.EOF {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("read proot tar entry: %w", err)
+		}
+		name := strings.TrimPrefix(hdr.Name, "./")
+		if name == "" || name == "." {
+			continue
+		}
+		if strings.Contains(name, "/") || strings.Contains(name, `\`) || strings.Contains(name, "..") {
+			return fmt.Errorf("proot archive contains non-flat entry %q", hdr.Name)
+		}
+		if hdr.Typeflag != tar.TypeReg {
+			return fmt.Errorf("proot archive entry %q is not a regular file", hdr.Name)
+		}
+		if !allowed[name] {
+			return fmt.Errorf("proot archive contains unexpected file %q", name)
+		}
+
+		out, err := os.OpenFile(filepath.Join(dstDir, name), os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
+		if err != nil {
+			return fmt.Errorf("create %s: %w", name, err)
+		}
+		if _, err := io.Copy(out, tr); err != nil {
+			out.Close()
+			return fmt.Errorf("extract %s: %w", name, err)
+		}
+		if err := out.Close(); err != nil {
+			return fmt.Errorf("close %s: %w", name, err)
+		}
+	}
+}
+
+func fetchExpectedChecksum(client *http.Client, baseURL, target string) (string, error) {
+	sumsBody, err := httpGet(client, baseURL+"/"+checksumsName)
+	if err != nil {
+		return "", fmt.Errorf("fetch %s: %w", checksumsName, err)
+	}
+	sumsData, err := io.ReadAll(io.LimitReader(sumsBody, 1<<20))
+	sumsBody.Close()
+	if err != nil {
+		return "", fmt.Errorf("read %s: %w", checksumsName, err)
+	}
+	return LookupChecksum(string(sumsData), target)
+}
+
+func downloadVerifiedFile(client *http.Client, url, name, expected string, dst io.Writer) error {
+	body, err := httpGet(client, url)
+	if err != nil {
+		return fmt.Errorf("fetch %s: %w", name, err)
+	}
+	defer body.Close()
+
+	hasher := sha256.New()
+	if _, err := io.Copy(io.MultiWriter(dst, hasher), body); err != nil {
+		return fmt.Errorf("download %s: %w", name, err)
+	}
+
+	actual := hex.EncodeToString(hasher.Sum(nil))
+	if !strings.EqualFold(actual, expected) {
+		return fmt.Errorf("checksum mismatch for %s: got %s, expected %s", name, actual, expected)
+	}
 	return nil
 }
 

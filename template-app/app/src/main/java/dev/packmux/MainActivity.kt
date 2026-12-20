@@ -4,8 +4,10 @@ import android.app.Activity
 import android.graphics.Typeface
 import android.os.Bundle
 import android.util.TypedValue
+import android.view.Gravity
 import android.view.ViewGroup
 import android.widget.LinearLayout
+import android.widget.TextView
 import com.termux.terminal.TerminalSession
 import com.termux.view.TerminalView
 
@@ -26,7 +28,49 @@ class MainActivity : Activity() {
 
         // Apply palette before attachSession so the emulator initializes with the configured colors.
         applyTerminalPalette(config.ui)
+        extractBundleIfNeeded(this, config.bundleHash)
 
+        if (config.mode == "alpine" && !isAlpineReady(this)) {
+            val statusView = TextView(this).apply {
+                setBackgroundColor(config.ui.bg)
+                setTextColor(config.ui.fg)
+                typeface = Typeface.MONOSPACE
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, DEFAULT_FONT_SP)
+                gravity = Gravity.CENTER
+                val pad = TypedValue.applyDimension(
+                    TypedValue.COMPLEX_UNIT_DIP,
+                    24f,
+                    resources.displayMetrics,
+                ).toInt()
+                setPadding(pad, pad, pad, pad)
+                text = "Preparing Alpine runtime..."
+            }
+            setContentView(statusView)
+
+            Thread {
+                try {
+                    bootstrapAlpine(this, requireNotNull(config.alpine)) { msg ->
+                        runOnUiThread { statusView.text = msg }
+                    }
+                    runOnUiThread {
+                        if (!isFinishing && !isDestroyed) {
+                            startTerminal(config)
+                        }
+                    }
+                } catch (e: Exception) {
+                    runOnUiThread {
+                        statusView.setTextColor(config.ui.accent)
+                        statusView.text = "Bootstrap failed:\n${e.message ?: e.javaClass.simpleName}"
+                    }
+                }
+            }.start()
+            return
+        }
+
+        startTerminal(config)
+    }
+
+    private fun startTerminal(config: PackConfig) {
         val textSizePx = TypedValue.applyDimension(
             TypedValue.COMPLEX_UNIT_SP,
             DEFAULT_FONT_SP,
@@ -46,7 +90,6 @@ class MainActivity : Activity() {
             )
         }
 
-        extractBundleIfNeeded(this, config.bundleHash)
         val bridge = TerminalBridge(this, terminalView, textSizePx)
         val termSession = createPackSession(this, config, bridge)
         session = termSession

@@ -19,9 +19,14 @@ import (
 
 	"github.com/arshiacomplus/packmux/internal/config"
 	"github.com/arshiacomplus/packmux/internal/signer"
+	"github.com/arshiacomplus/packmux/internal/template"
 )
 
-const templatePackage = "dev.packmux"
+const (
+	templatePackage    = "dev.packmux"
+	alpineTargetSDK    = "28"
+	internetPermission = `android.permission.INTERNET`
+)
 
 var (
 	reservedLibs = map[string]bool{
@@ -32,13 +37,22 @@ var (
 	labelAttrRe     = regexp.MustCompile(`\bandroid:label="[^"]*"`)
 	iconAttrRe      = regexp.MustCompile(`\bandroid:icon="[^"]*"`)
 	versionNameRe   = regexp.MustCompile(`(?m)^(\s*versionName:\s*).*$`)
+	targetSDKRe     = regexp.MustCompile(`(?m)^(\s*targetSdkVersion:\s*).*$`)
 	renamePkgLineRe = regexp.MustCompile(`(?m)^(\s*renameManifestPackage:\s*).*$`)
 )
 
-func Build(cfg *config.Config, templateAPK, outputAPK string, signOpts signer.Options) error {
+func Build(cfg *config.Config, templateAPK, outputAPK, version string, signOpts signer.Options) error {
 	apktool, err := exec.LookPath("apktool")
 	if err != nil {
 		return errors.New("apktool not found in PATH")
+	}
+
+	var prootDir string
+	if cfg.Runtime.Mode == "alpine" {
+		prootDir, err = template.ResolveProot(cfg.Runtime.Arch, version)
+		if err != nil {
+			return err
+		}
 	}
 
 	workDir, err := os.MkdirTemp("", "packmux-*")
@@ -88,11 +102,19 @@ func Build(cfg *config.Config, templateAPK, outputAPK string, signOpts signer.Op
 	if err := os.MkdirAll(libDir, 0o755); err != nil {
 		return fmt.Errorf("create lib dir: %w", err)
 	}
-	entryDst := filepath.Join(libDir, "libpackmux_entry.so")
-	if err := copyFile(cfg.Runtime.Entry, entryDst, 0o755); err != nil {
-		return fmt.Errorf("copy runtime entry: %w", err)
+	if cfg.Runtime.Mode == "alpine" {
+		for _, name := range template.ProotLibNames {
+			if err := copyFile(filepath.Join(prootDir, name), filepath.Join(libDir, name), 0o755); err != nil {
+				return fmt.Errorf("copy proot asset %s: %w", name, err)
+			}
+		}
+	} else {
+		entryDst := filepath.Join(libDir, "libpackmux_entry.so")
+		if err := copyFile(cfg.Runtime.Entry, entryDst, 0o755); err != nil {
+			return fmt.Errorf("copy runtime entry: %w", err)
+		}
 	}
-	if err := copyLibs(cfg.Runtime.Libs, libDir); err != nil {
+	if err := copyLibs(cfg.Runtime.Libs, libDir, cfg.Runtime.Mode == "alpine"); err != nil {
 		return err
 	}
 
@@ -210,11 +232,21 @@ func hashDir(root string) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
-func copyLibs(libs []string, libDir string) error {
+func copyLibs(libs []string, libDir string, alpine bool) error {
+	reserved := make(map[string]bool, len(reservedLibs)+len(template.ProotLibNames))
+	for k, v := range reservedLibs {
+		reserved[k] = v
+	}
+	if alpine {
+		for _, name := range template.ProotLibNames {
+			reserved[name] = true
+		}
+	}
+
 	seen := make(map[string]bool, len(libs))
 	for _, lib := range libs {
 		base := filepath.Base(lib)
-		if reservedLibs[base] {
+		if reserved[base] {
 			return fmt.Errorf("runtime.libs %q collides with reserved library", base)
 		}
 		if seen[base] {
@@ -275,7 +307,12 @@ func patchManifest(path string, cfg *config.Config) error {
 		}
 	}
 
-	content = content[:loc[0]] + appTag + content[loc[1]:]
+	permPrefix := ""
+	if cfg.Runtime.Mode == "alpine" && !strings.Contains(content, internetPermission) {
+		permPrefix = fmt.Sprintf("    <uses-permission android:name=\"%s\"/>\n", internetPermission)
+	}
+
+	content = content[:loc[0]] + permPrefix + appTag + content[loc[1]:]
 	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
 		return fmt.Errorf("write AndroidManifest.xml: %w", err)
 	}
@@ -297,6 +334,17 @@ func patchApktoolYML(path string, cfg *config.Config) error {
 		idx := strings.Index(line, ":")
 		return line[:idx+1] + " " + quotedVersion
 	})
+
+	if cfg.Runtime.Mode == "alpine" {
+		if !targetSDKRe.MatchString(content) {
+			return errors.New("apktool.yml missing targetSdkVersion field")
+		}
+		// Target API 28 for alpine mode so SELinux allows proot to exec guest binaries in $HOME/rootfs.
+		content = targetSDKRe.ReplaceAllStringFunc(content, func(line string) string {
+			idx := strings.Index(line, ":")
+			return line[:idx+1] + " '" + alpineTargetSDK + "'"
+		})
+	}
 
 	if renamePkgLineRe.MatchString(content) {
 		content = renamePkgLineRe.ReplaceAllStringFunc(content, func(line string) string {

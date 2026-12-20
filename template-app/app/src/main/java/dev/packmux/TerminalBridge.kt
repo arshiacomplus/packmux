@@ -19,6 +19,8 @@ import java.io.File
 
 private const val LOG_TAG = "packmux"
 private const val ENTRY_BINARY = "libpackmux_entry.so"
+private const val PROOT_BINARY = "libproot.so"
+private const val PROOT_LOADER = "libproot_loader.so"
 private const val TRANSCRIPT_ROWS = 2000
 private const val MIN_TEXT_SIZE_PX = 18
 private const val MAX_TEXT_SIZE_PX = 64
@@ -50,12 +52,77 @@ fun createPackSession(
     config: PackConfig,
     client: TerminalSessionClient,
 ): TerminalSession {
-    val binary = File(context.applicationInfo.nativeLibraryDir, ENTRY_BINARY).absolutePath
     val cwd = context.filesDir.absolutePath
+    if (config.mode == "alpine") {
+        val alpine = requireNotNull(config.alpine) { "alpine config missing" }
+        return createAlpineSession(context, config, alpine, client)
+    }
+    val binary = File(context.applicationInfo.nativeLibraryDir, ENTRY_BINARY).absolutePath
     // termux.c passes argv directly to execvp, so argv[0] must be set explicitly.
     val argv = arrayOf(binary, *config.args.toTypedArray())
     val env = buildTerminalEnv(context, config.env)
     return TerminalSession(binary, cwd, argv, env, TRANSCRIPT_ROWS, client)
+}
+
+private fun createAlpineSession(
+    context: Context,
+    config: PackConfig,
+    alpine: AlpineConfig,
+    client: TerminalSessionClient,
+): TerminalSession {
+    val home = context.filesDir.absolutePath
+    val nativeLibDir = context.applicationInfo.nativeLibraryDir
+    val proot = File(nativeLibDir, PROOT_BINARY).absolutePath
+    val loader = File(nativeLibDir, PROOT_LOADER).absolutePath
+    val rootfs = File(home, "rootfs").absolutePath
+    val prootTmp = File(home, "tmp").apply { mkdirs() }.absolutePath
+
+    val envMap = LinkedHashMap<String, String>(config.env)
+    envMap["PROOT_LOADER"] = loader
+    envMap["PROOT_TMP_DIR"] = prootTmp
+    envMap["PROOT_NO_SECCOMP"] = "1"
+    val env = buildTerminalEnv(context, envMap)
+
+    // Unset Android LD_LIBRARY_PATH inside musl guest so bionic libs are never loaded by Alpine binaries.
+    val script = buildString {
+        append("unset LD_LIBRARY_PATH\n")
+        append("export HOME=/app PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\n")
+        append("if [ ! -f /app/.packmux_setup_done ]; then\n")
+        if (alpine.packages.isNotEmpty()) {
+            append("  echo 'Installing packages: ")
+            append(alpine.packages.joinToString(" "))
+            append("...'\n")
+            append("  apk add --no-cache ")
+            append(alpine.packages.joinToString(" "))
+            append(" || exit \$?\n")
+        }
+        for (cmd in alpine.setup) {
+            append("  ")
+            append(cmd)
+            append(" || exit \$?\n")
+        }
+        append("  touch /app/.packmux_setup_done\n")
+        append("fi\n")
+        append("exec \"\$@\"\n")
+    }
+
+    val argv = arrayOf(
+        proot,
+        "--link2symlink",
+        "--kill-on-exit",
+        "-0",
+        "-r", rootfs,
+        "-b", "/dev",
+        "-b", "/proc",
+        "-b", "/sys",
+        "-b", "$home:/app",
+        "-w", "/app",
+        "/bin/sh",
+        "-c", script,
+        "packmux",
+        *alpine.cmd.toTypedArray(),
+    )
+    return TerminalSession(proot, home, argv, env, TRANSCRIPT_ROWS, client)
 }
 
 class TerminalBridge(

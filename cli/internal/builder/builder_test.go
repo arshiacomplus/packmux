@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/arshiacomplus/packmux/internal/config"
+	"github.com/arshiacomplus/packmux/internal/template"
 )
 
 func TestCopyBundleAndDeterministicHash(t *testing.T) {
@@ -78,24 +79,83 @@ func TestCopyLibsCollisions(t *testing.T) {
 
 	for _, reserved := range []string{"libpackmux_entry.so", "libtermux.so"} {
 		lib := makeFile(srcDir, reserved)
-		err := copyLibs([]string{lib}, dstDir)
+		err := copyLibs([]string{lib}, dstDir, false)
 		if err == nil || !strings.Contains(err.Error(), "collides") {
 			t.Fatalf("expected collision error for %s, got %v", reserved, err)
+		}
+	}
+	for _, reserved := range template.ProotLibNames {
+		lib := makeFile(srcDir, reserved)
+		err := copyLibs([]string{lib}, dstDir, true)
+		if err == nil || !strings.Contains(err.Error(), "collides") {
+			t.Fatalf("expected alpine collision error for %s, got %v", reserved, err)
 		}
 	}
 
 	dirA := t.TempDir()
 	dirB := t.TempDir()
-	err := copyLibs([]string{makeFile(dirA, "libdup.so"), makeFile(dirB, "libdup.so")}, dstDir)
+	err := copyLibs([]string{makeFile(dirA, "libdup.so"), makeFile(dirB, "libdup.so")}, dstDir, false)
 	if err == nil || !strings.Contains(err.Error(), "duplicate") {
 		t.Fatalf("expected duplicate error, got %v", err)
 	}
 
 	okLib := makeFile(srcDir, "libok.so")
-	if err := copyLibs([]string{okLib}, dstDir); err != nil {
+	if err := copyLibs([]string{okLib}, dstDir, false); err != nil {
 		t.Fatalf("unexpected error for libok.so: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(dstDir, "libok.so")); err != nil {
 		t.Fatalf("expected libok.so to be copied: %v", err)
+	}
+}
+
+func TestPatchAlpineManifestAndApktoolYML(t *testing.T) {
+	dir := t.TempDir()
+	manifestPath := filepath.Join(dir, "AndroidManifest.xml")
+	manifest := `<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="dev.packmux">
+    <application android:label="Packmux">
+        <activity android:name="dev.packmux.MainActivity"/>
+    </application>
+</manifest>`
+	if err := os.WriteFile(manifestPath, []byte(manifest), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	ymlPath := filepath.Join(dir, "apktool.yml")
+	yml := "sdkInfo:\n  minSdkVersion: 26\n  targetSdkVersion: 33\nversionInfo:\n  versionCode: 1\n  versionName: 0.1.0\n"
+	if err := os.WriteFile(ymlPath, []byte(yml), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	bundledCfg := &config.Config{
+		App:     config.AppConfig{Name: "Bundled", ID: "io.packmux.bundled", Version: "0.2.0"},
+		Runtime: config.RuntimeConfig{Mode: "bundled"},
+	}
+	if err := patchApktoolYML(ymlPath, bundledCfg); err != nil {
+		t.Fatal(err)
+	}
+	gotBundled, _ := os.ReadFile(ymlPath)
+	if !strings.Contains(string(gotBundled), "targetSdkVersion: 33") {
+		t.Fatalf("expected bundled mode to keep targetSdkVersion 33, got:\n%s", gotBundled)
+	}
+
+	alpineCfg := &config.Config{
+		App:     config.AppConfig{Name: "Py TUI", ID: "io.packmux.pytui", Version: "0.3.0"},
+		Runtime: config.RuntimeConfig{Mode: "alpine"},
+	}
+	if err := patchManifest(manifestPath, alpineCfg); err != nil {
+		t.Fatal(err)
+	}
+	if err := patchApktoolYML(ymlPath, alpineCfg); err != nil {
+		t.Fatal(err)
+	}
+
+	gotManifest, _ := os.ReadFile(manifestPath)
+	if !strings.Contains(string(gotManifest), internetPermission) {
+		t.Fatalf("expected INTERNET permission in alpine manifest, got:\n%s", gotManifest)
+	}
+	gotAlpine, _ := os.ReadFile(ymlPath)
+	if !strings.Contains(string(gotAlpine), "targetSdkVersion: '28'") {
+		t.Fatalf("expected targetSdkVersion '28' in alpine apktool.yml, got:\n%s", gotAlpine)
 	}
 }

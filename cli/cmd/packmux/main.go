@@ -162,7 +162,7 @@ func runBuild(args []string) error {
 		Alias:    *ksAlias,
 	}
 
-	if err := builder.Build(cfg, tpl, absOut, signOpts); err != nil {
+	if err := builder.Build(cfg, tpl, absOut, version, signOpts); err != nil {
 		return err
 	}
 

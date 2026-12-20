@@ -47,9 +47,9 @@ app:
   icon: ./icon.png       # optional; PNG copied to mipmap-xxhdpi/ic_launcher.png
 
 runtime:
-  mode: bundled          # default: bundled
+  mode: bundled          # bundled | alpine (default: bundled)
   arch: arm64-v8a        # default: arm64-v8a
-  entry: ./sysdash-arm64 # required; verified as 64-bit little-endian ELF (EM_AARCH64)
+  entry: ./sysdash-arm64 # required for bundled; verified as ELF64 LE (EM_AARCH64)
   args: []               # optional
   env:                   # optional; HOME, TMPDIR, and LD_LIBRARY_PATH are set at runtime
     TERM: xterm-256color
@@ -57,6 +57,10 @@ runtime:
     - src: ./motd.txt
       dest: motd.txt     # optional; relative path under $HOME (defaults to basename)
   libs: []               # optional; aarch64 lib*.so copied to nativeLibraryDir (0755)
+  alpine:                # used when mode: alpine (omit runtime.entry)
+    packages: [python3]  # optional; installed once via apk add --no-cache
+    setup: []            # optional; shell commands run once inside Alpine on first boot
+    cmd: [python3, /app/main.py] # required for alpine
 
 ui:
   bg: "#1C1B1A"
@@ -65,12 +69,16 @@ ui:
   keys: [UP, DOWN, LEFT, RIGHT, ENTER, ESC, TAB, CTRL+C]
 ```
 
-Relative `entry` and `icon` paths are resolved relative to the directory containing `packmux.yaml`.
+Relative `entry`, `files[].src`, `libs[]`, and `icon` paths are resolved relative to the directory containing `packmux.yaml`.
+
+### Runtime Modes
+
+- **`bundled`** (default): targets SDK `33`, packages a native `arm64-v8a` binary as `libpackmux_entry.so`, and requires no extra permissions.
+- **`alpine`**: targets SDK `28` and adds `android.permission.INTERNET` so `proot` can execute Alpine guest binaries in `$HOME/rootfs` and install packages on first boot. On first build, `packmux` auto-downloads and SHA-256 verifies `packmux-proot-arm64-v8a.tar.gz` into `<os.UserCacheDir()>/packmux/proot-arm64-v8a/` (override with `PACKMUX_PROOT_DIR`).
 
 ## Scope
 
-- **v0.1**: `arm64-v8a` and `bundled` mode (single native binary extracted to `nativeLibraryDir/libpackmux_entry.so`).
-- **v0.2** (planned): `proot`/Alpine rootfs support and `online` runtime mode.
+- **v0.1–v0.3**: `arm64-v8a`, `bundled` mode (`runtime.files`, `runtime.libs`, `LD_LIBRARY_PATH`), and `alpine` mode (`proot` + Alpine 3.21 minirootfs).
 
 ## License
 

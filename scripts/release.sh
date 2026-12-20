@@ -53,6 +53,13 @@ for target in "${TARGETS[@]}"; do
   )
 done
 
+echo "fetching proot runtime..."
+PROOT_TMP="$(mktemp -d)"
+trap 'rm -rf "$PROOT_TMP"' EXIT
+"$ROOT/scripts/fetch-proot.sh" "$PROOT_TMP"
+tar -C "$PROOT_TMP" -czf "$DIST/packmux-proot-arm64-v8a.tar.gz" \
+  libproot.so libproot_loader.so libtalloc.so libandroid-shmem.so
+
 echo "generating SHA256SUMS.txt..."
 (
   cd "$DIST"

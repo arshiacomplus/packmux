@@ -148,3 +148,59 @@ func TestPackJSONBundleHash(t *testing.T) {
 		t.Fatalf("expected bundle_hash in output, got %s", withHash)
 	}
 }
+
+func TestAlpineConfigValidation(t *testing.T) {
+	dir := t.TempDir()
+	entry := filepath.Join(dir, "app-arm64")
+	writeFakeELF(t, entry, 2, elfMachineARM)
+
+	writeCfg := func(body string) string {
+		p := filepath.Join(dir, "packmux.yaml")
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+
+	t.Run("valid alpine defaults rootfs", func(t *testing.T) {
+		p := writeCfg("app:\n  name: Py\n  id: io.packmux.py\n  version: 0.3.0\nruntime:\n  mode: alpine\n  alpine:\n    packages: [python3]\n    cmd: [python3, /app/main.py]\n")
+		cfg, err := Load(p)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if cfg.Runtime.Alpine.RootfsURL != DefaultAlpineRootfsURL {
+			t.Fatalf("got rootfs_url %q, want default", cfg.Runtime.Alpine.RootfsURL)
+		}
+		if cfg.Runtime.Alpine.RootfsSHA256 != DefaultAlpineRootfsSHA256 {
+			t.Fatalf("got rootfs_sha256 %q, want default", cfg.Runtime.Alpine.RootfsSHA256)
+		}
+	})
+
+	t.Run("reject entry with alpine mode", func(t *testing.T) {
+		p := writeCfg("app:\n  name: Py\n  id: io.packmux.py\n  version: 0.3.0\nruntime:\n  mode: alpine\n  entry: ./app-arm64\n  alpine:\n    cmd: [python3]\n")
+		if _, err := Load(p); err == nil {
+			t.Fatal("expected error when both mode=alpine and entry are set")
+		}
+	})
+
+	t.Run("reject empty cmd", func(t *testing.T) {
+		p := writeCfg("app:\n  name: Py\n  id: io.packmux.py\n  version: 0.3.0\nruntime:\n  mode: alpine\n  alpine:\n    packages: [python3]\n")
+		if _, err := Load(p); err == nil {
+			t.Fatal("expected error for missing alpine.cmd")
+		}
+	})
+
+	t.Run("reject alpine block in bundled mode", func(t *testing.T) {
+		p := writeCfg("app:\n  name: Py\n  id: io.packmux.py\n  version: 0.3.0\nruntime:\n  mode: bundled\n  entry: ./app-arm64\n  alpine:\n    cmd: [python3]\n")
+		if _, err := Load(p); err == nil {
+			t.Fatal("expected error for alpine block in bundled mode")
+		}
+	})
+
+	t.Run("reject unsafe package name", func(t *testing.T) {
+		p := writeCfg("app:\n  name: Py\n  id: io.packmux.py\n  version: 0.3.0\nruntime:\n  mode: alpine\n  alpine:\n    packages: [\"python3;id\"]\n    cmd: [python3]\n")
+		if _, err := Load(p); err == nil {
+			t.Fatal("expected error for unsafe package name")
+		}
+	})
+}
