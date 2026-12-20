@@ -23,11 +23,11 @@ type Options struct {
 }
 
 func AlignAndSign(unsignedAPK, outputAPK string, opts Options) error {
-	zipalign, err := findBuildTool("zipalign")
+	zipalign, err := FindBuildTool("zipalign")
 	if err != nil {
 		return err
 	}
-	apksigner, err := findBuildTool("apksigner")
+	apksigner, err := FindBuildTool("apksigner")
 	if err != nil {
 		return err
 	}
@@ -116,7 +116,7 @@ func createDebugKeystore(path string) error {
 	return nil
 }
 
-func findBuildTool(name string) (string, error) {
+func FindBuildTool(name string) (string, error) {
 	if p, err := exec.LookPath(name); err == nil {
 		return p, nil
 	}

@@ -10,33 +10,32 @@ Package an `arm64-v8a` CLI or TUI binary into a standalone Android APK backed by
 - `zipalign` and `apksigner` (in `PATH` or under `$ANDROID_HOME/build-tools/<latest>/`)
 - `keytool` (in `PATH`, used once to create `~/.config/packmux/debug.keystore` if no `--keystore` is passed)
 
+Run `packmux doctor` to verify all required tools and template cache status.
+
 ## Quickstart
 
-Build the CLI and release template (only needed once when building from source):
-
 ```bash
-cd template-app && gradle assembleRelease --no-daemon
-cd ../cli && go build -o packmux ./cmd/packmux
+curl -fsSL https://raw.githubusercontent.com/arshiacomplus/packmux/main/install.sh | sh
+packmux init
+packmux build
 ```
 
-Cross-compile your binary and pack it:
+On first `packmux build` outside the repo, the matching `packmux-template.apk` is downloaded from GitHub Releases, verified against `SHA256SUMS.txt`, and cached at `<os.UserCacheDir()>/packmux/<tag>/packmux-template.apk` (`~/.cache/packmux/<tag>/packmux-template.apk` on Linux).
 
-```bash
-cd examples/sysdash
-GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -ldflags="-s -w" -o sysdash-arm64 main.go
-../../cli/packmux build
-```
-
-Command syntax:
+## Commands
 
 ```text
+packmux init [--name NAME] [--id ID] [--entry PATH] [--force]
 packmux build [-c packmux.yaml] [-t template.apk] [-o output.apk] [--keystore path --ks-pass pass --ks-alias alias]
+packmux doctor
 packmux version
 ```
 
-- `-c`: defaults to `./packmux.yaml`
-- `-t`: auto-discovers `template-app/app/build/outputs/apk/release/app-release-unsigned.apk`, falling back to `app-debug.apk`
-- `-o`: defaults to `<app.id>.apk`
+Template resolution order when `-t` is omitted:
+1. `PACKMUX_TEMPLATE` environment variable
+2. Local repo build (`template-app/app/build/outputs/apk/release/app-release-unsigned.apk`, then `app-debug.apk`)
+3. Cached APK at `<os.UserCacheDir()>/packmux/<tag>/packmux-template.apk`
+4. Auto-download from GitHub Releases (using `latest` when `version == "dev"`) with SHA-256 verification
 
 ## `packmux.yaml`
 
