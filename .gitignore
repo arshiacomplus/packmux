@@ -8,3 +8,6 @@ examples/*/sysdash-arm64
 .gemini/
 *.keystore
 !docs/screenshot.png
+packaging/aur/src/
+packaging/aur/pkg/
+*.pkg.tar.*

@@ -1,0 +1,26 @@
+# Maintainer: arshiacomplus <https://github.com/arshiacomplus/packmux>
+
+pkgname=packmux-bin
+pkgver=0.3.0
+pkgrel=1
+pkgdesc="Bundle CLI and TUI apps into standalone Android APKs"
+arch=('x86_64' 'aarch64')
+url="https://github.com/arshiacomplus/packmux"
+license=('GPL-3.0-or-later')
+provides=('packmux')
+conflicts=('packmux')
+depends=()
+optdepends=(
+  'android-apktool: decode and rebuild template APK (required for packmux build)'
+  'android-sdk-build-tools: provides zipalign and apksigner if ANDROID_HOME is not set'
+  'java-runtime-headless: provides keytool for APK signing'
+)
+options=('!strip' '!debug')
+source_x86_64=("packmux-${pkgver}-x86_64::https://github.com/arshiacomplus/packmux/releases/download/v${pkgver}/packmux-linux-amd64")
+source_aarch64=("packmux-${pkgver}-aarch64::https://github.com/arshiacomplus/packmux/releases/download/v${pkgver}/packmux-linux-arm64")
+sha256sums_x86_64=('f9859be04d619b12ef2651cc1999a2050201644c0002cd60d46b6231ff0bc9c2')
+sha256sums_aarch64=('fd57d07a5005d2eceee598dbf40dc062d86c630f74457b06e271a430d6362907')
+
+package() {
+  install -Dm755 "${srcdir}/packmux-${pkgver}-${CARCH}" "${pkgdir}/usr/bin/packmux"
+}
