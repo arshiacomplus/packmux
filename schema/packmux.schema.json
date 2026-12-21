@@ -2,7 +2,7 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "https://raw.githubusercontent.com/arshiacomplus/packmux/main/schema/packmux.schema.json",
   "title": "packmux configuration",
-  "description": "Configuration schema for packmux v0.3.0 (packmux.yaml).",
+  "description": "Configuration schema for packmux v0.5.0 (packmux.yaml).",
   "type": "object",
   "additionalProperties": false,
   "required": ["app", "runtime"],
@@ -116,6 +116,12 @@
           "required": ["cmd"],
           "description": "Alpine proot configuration. Required for alpine mode; forbidden for bundled mode.",
           "properties": {
+            "mirror": {
+              "type": "string",
+              "pattern": "^https?://",
+              "default": "https://dl-cdn.alpinelinux.org/alpine",
+              "description": "Alpine mirror base URL used for /etc/apk/repositories and default rootfs_url."
+            },
             "rootfs_url": {
               "type": "string",
               "pattern": "^https?://",

@@ -1,4 +1,4 @@
-# packmux (v0.3.0)
+# packmux (v0.5.0)
 
 > Package an `arm64-v8a` CLI/TUI binary—or an Alpine/Python app—into a standalone Android APK backed by Termux's `terminal-view`, without Gradle at pack time.
 
@@ -8,11 +8,12 @@
 curl -fsSL https://raw.githubusercontent.com/arshiacomplus/packmux/main/install.sh | sh
 packmux doctor [--json]
 packmux init [--auto] [--dry-run] [--json] [--name NAME] [--id ID] [--entry PATH] [--force]
-packmux build [-c packmux.yaml] [-t template.apk] [-o output.apk] [--keystore path --ks-pass pass --ks-alias alias]
+packmux build [-c packmux.yaml] [-t template.apk] [-o output.apk] [--keystore path --ks-pass pass --ks-alias alias --ks-key-pass pass]
+packmux keygen [--out path] [--alias name] [--pass pass] [--dname dn] [--print-ci] [--force]
 packmux version
 ```
 
-`packmux init --auto` scans the project offline (Go, Rust, Python, Node.js, shell), maps Python deps to Alpine `py3-*` packages (using `pip3` only for unmapped deps), reports read-only Android warnings (`termux-path`, `termux-pkg`, `external-storage`, `raw-ping`), and prints or writes schema-headed `packmux.yaml`. Use `--dry-run --json` for machine-readable planning.
+Default agent workflow: run `packmux doctor --json` to verify host tools, then `packmux init --auto --dry-run --json` (or `--json` to write) to detect Go, Rust, Python, Node.js, or shell projects offline, map Python deps to Alpine `py3-*` packages (using `pip3` only for unmapped deps), and inspect read-only Android warnings (`termux-path`, `termux-pkg`, `external-storage`, `raw-ping`).
 
 Host tools required by `packmux build`: `apktool`, `keytool`, `zipalign`, `apksigner` (`zipalign`/`apksigner` are auto-discovered from `PATH` or `$ANDROID_HOME/build-tools/<latest>/`).
 
@@ -20,6 +21,7 @@ Host tools required by `packmux build`: `apktool`, `keytool`, `zipalign`, `apksi
 
 - `PACKMUX_TEMPLATE`: path to `packmux-template.apk` (skips local lookup and auto-download)
 - `PACKMUX_PROOT_DIR`: directory containing `libproot.so`, `libproot_loader.so`, `libtalloc.so`, `libandroid-shmem.so`
+- `PACKMUX_KEYSTORE`, `PACKMUX_KEYSTORE_B64`, `PACKMUX_KEYSTORE_PASS`, `PACKMUX_KEY_ALIAS`, `PACKMUX_KEY_PASS`: release signing overrides (flags take precedence; never put passwords in `packmux.yaml`)
 - `ANDROID_HOME` (or `ANDROID_SDK_ROOT`): Android SDK root used to locate `build-tools/`
 
 Without overrides, `packmux` checks local repo builds, then `<os.UserCacheDir()>/packmux/`, then downloads from GitHub Releases and verifies `SHA256SUMS.txt`.
@@ -33,7 +35,7 @@ Without overrides, `packmux` checks local repo builds, then `<os.UserCacheDir()>
 
 Top-level keys (`additionalProperties` rejected by `packmux`):
 - `app`: `name` (req), `id` (req, reverse-DNS), `version` (req), `icon` (opt PNG)
-- `runtime`: `mode` (`bundled` | `alpine`), `arch` (`arm64-v8a`), `entry`, `args`, `env`, `files` (`src`, opt `dest`), `libs` (`lib*.so`), `alpine` (`rootfs_url`, `rootfs_sha256`, `packages`, `setup`, `cmd`)
+- `runtime`: `mode` (`bundled` | `alpine`), `arch` (`arm64-v8a`), `entry`, `args`, `env`, `files` (`src`, opt `dest`), `libs` (`lib*.so`), `alpine` (`mirror`, `rootfs_url`, `rootfs_sha256`, `packages`, `setup`, `cmd`)
 - `ui`: `bg` (`#1C1B1A`), `fg` (`#ECE6DC`), `accent` (`#D89A7A`), `keys` (subset of `UP`, `DOWN`, `LEFT`, `RIGHT`, `ENTER`, `ESC`, `TAB`, `CTRL+C`)
 
 Relative paths (`entry`, `files[].src`, `libs[]`, `icon`) resolve relative to `packmux.yaml`. Symlinks inside `runtime.files` directories are rejected. `dest` must be a clean relative path with no leading `/` or `..`.
@@ -47,6 +49,7 @@ Relative paths (`entry`, `files[].src`, `libs[]`, `icon`) resolve relative to `p
 
 ## Links
 
+- Reusable GitHub Action: `action.yml` (`arshiacomplus/packmux@v0.5.0`, output `apk-path`)
 - JSON Schema: `schema/packmux.schema.json`
 - Agent Skill: `skills/packmux/SKILL.md`
 - Examples: `examples/hello-tui/`, `examples/sysdash/`, `examples/py-tui/`

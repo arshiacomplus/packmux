@@ -27,22 +27,23 @@ Package an `arm64-v8a` CLI or TUI binary—or an Alpine/Python app—into a stan
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/arshiacomplus/packmux/main/install.sh | sh
-packmux init
+packmux init --auto
 packmux build
 ```
 
-Run `packmux doctor` to check required tools and template cache status. On first build outside the repo, `packmux` downloads `packmux-template.apk` (and `packmux-proot-arm64-v8a.tar.gz` for `alpine` mode) from GitHub Releases, verifies SHA-256 against `SHA256SUMS.txt`, and caches them under `<os.UserCacheDir()>/packmux/`.
+`packmux init --auto` detects Go, Rust, Python, Node.js, or shell projects offline, maps Python dependencies to native Alpine `py3-*` packages (falling back to `pip3` only for unmapped packages), emits read-only Android unrooted compatibility warnings, and writes a schema-headed `packmux.yaml`. Use `packmux init` without `--auto` for a blank template, or `packmux doctor` to check required tools and cache status.
+
+On first build outside the repo, `packmux` downloads `packmux-template.apk` (and `packmux-proot-arm64-v8a.tar.gz` for `alpine` mode) from GitHub Releases, verifies SHA-256 against `SHA256SUMS.txt`, and caches them under `<os.UserCacheDir()>/packmux/`.
 
 ## Commands
 
 ```text
 packmux init [--auto] [--dry-run] [--json] [--name NAME] [--id ID] [--entry PATH] [--force]
-packmux build [-c packmux.yaml] [-t template.apk] [-o output.apk] [--keystore path --ks-pass pass --ks-alias alias]
+packmux build [-c packmux.yaml] [-t template.apk] [-o output.apk] [--keystore path --ks-pass pass --ks-alias alias --ks-key-pass pass]
+packmux keygen [--out path] [--alias name] [--pass pass] [--dname dn] [--print-ci] [--force]
 packmux doctor [--json]
 packmux version
 ```
-
-`packmux init --auto` detects Go, Rust, Python, Node.js, or shell projects offline, maps Python dependencies to native Alpine `py3-*` packages (falling back to `pip3` only for unmapped packages), emits read-only Android compatibility warnings, and writes a schema-validated `packmux.yaml`.
 
 Template resolution when `-t` is omitted: `PACKMUX_TEMPLATE` → local `template-app/` build → `<cache>/packmux/<tag>/packmux-template.apk` → GitHub Release download.
 `proot` resolution for `alpine`: `PACKMUX_PROOT_DIR` → `<cache>/packmux/proot-<arch>` → local `dist/proot-<arch>` → GitHub Release download.
@@ -87,12 +88,36 @@ runtime:
     - src: ./main.py
       dest: main.py        # mounted at /app/main.py
   alpine:
-    packages: [python3]    # optional; apk add --no-cache on first boot
+    mirror: https://dl-cdn.alpinelinux.org/alpine # optional; used for /etc/apk/repositories and default rootfs_url
+    packages: [python3]    # optional; apk add --no-cache on first boot (3 retries)
     setup: []              # optional; shell commands run once on first boot
     cmd: [python3, /app/main.py]
 ```
 
 Relative paths (`entry`, `files[].src`, `libs[]`, `icon`) are resolved relative to the directory containing `packmux.yaml`.
+
+## Release Signing
+
+Generate a PKCS12 release keystore (never commit it or put passwords in `packmux.yaml`):
+
+```bash
+packmux keygen --out packmux-release.keystore --alias packmux --print-ci
+```
+
+`packmux build` checks flags first, then env vars (`PACKMUX_KEYSTORE` or `PACKMUX_KEYSTORE_B64`, `PACKMUX_KEYSTORE_PASS`, `PACKMUX_KEY_ALIAS`, `PACKMUX_KEY_PASS`), and falls back to `~/.config/packmux/debug.keystore`.
+
+## GitHub Actions
+
+```yaml
+- uses: arshiacomplus/packmux@v0.5.0
+  id: pack
+  env:
+    PACKMUX_KEYSTORE_B64: ${{ secrets.PACKMUX_KEYSTORE_B64 }}
+    PACKMUX_KEYSTORE_PASS: ${{ secrets.PACKMUX_KEYSTORE_PASS }}
+    PACKMUX_KEY_ALIAS: ${{ secrets.PACKMUX_KEY_ALIAS }}
+    PACKMUX_KEY_PASS: ${{ secrets.PACKMUX_KEY_PASS }}
+- run: ls -lh "${{ steps.pack.outputs.apk-path }}"
+```
 
 ## Requirements
 

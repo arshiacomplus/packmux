@@ -12,12 +12,14 @@ import java.security.MessageDigest
 import java.util.zip.GZIPInputStream
 
 private const val ROOTFS_DIR = "rootfs"
-private const val READY_MARKER = ".packmux_ready"
+private const val EXTRACTED_MARKER = ".packmux_extracted"
+private const val ALPINE_BRANCH = "v3.21"
+private const val MAX_ATTEMPTS = 3
 private const val MAX_REDIRECTS = 5
 private const val TAR_BLOCK = 512
 
 fun isAlpineReady(context: Context): Boolean =
-    File(File(context.filesDir, ROOTFS_DIR), READY_MARKER).isFile
+    File(File(context.filesDir, ROOTFS_DIR), EXTRACTED_MARKER).isFile
 
 fun bootstrapAlpine(context: Context, alpine: AlpineConfig, onStatus: (String) -> Unit) {
     val home = context.filesDir
@@ -27,7 +29,7 @@ fun bootstrapAlpine(context: Context, alpine: AlpineConfig, onStatus: (String) -
         throw IllegalStateException("failed to create $tmpDir")
     }
 
-    val marker = File(rootfs, READY_MARKER)
+    val marker = File(rootfs, EXTRACTED_MARKER)
     if (marker.isFile) return
 
     if (rootfs.exists()) rootfs.deleteRecursively()
@@ -37,10 +39,32 @@ fun bootstrapAlpine(context: Context, alpine: AlpineConfig, onStatus: (String) -
 
     val archive = File(home, "rootfs.tar.gz.tmp")
     try {
-        onStatus("Downloading Alpine rootfs...")
-        val sha256 = downloadWithSha256(alpine.rootfsUrl, archive, onStatus)
-        if (alpine.rootfsSha256.isNotEmpty() && !sha256.equals(alpine.rootfsSha256, ignoreCase = true)) {
-            throw IllegalStateException("rootfs sha256 mismatch: got $sha256, expected ${alpine.rootfsSha256}")
+        var lastError: Exception? = null
+        var downloaded = false
+        for (attempt in 1..MAX_ATTEMPTS) {
+            archive.delete()
+            try {
+                val label = if (attempt == 1) "Downloading Alpine rootfs..." else "Retrying Alpine download ($attempt/$MAX_ATTEMPTS)..."
+                onStatus(label)
+                val sha256 = downloadWithSha256(alpine.rootfsUrl, archive, onStatus)
+                if (alpine.rootfsSha256.isNotEmpty() && !sha256.equals(alpine.rootfsSha256, ignoreCase = true)) {
+                    throw IllegalStateException("rootfs sha256 mismatch: got $sha256, expected ${alpine.rootfsSha256}")
+                }
+                downloaded = true
+                break
+            } catch (e: Exception) {
+                lastError = e
+                archive.delete()
+                if (attempt < MAX_ATTEMPTS) {
+                    val delaySec = attempt * 2
+                    onStatus("Download failed. Retrying in ${delaySec}s...")
+                    Thread.sleep(delaySec * 1000L)
+                }
+            }
+        }
+        if (!downloaded) {
+            val detail = lastError?.message ?: "unknown network error"
+            throw IllegalStateException("Could not download Alpine rootfs ($detail). Check your internet/VPN connection and reopen the app to retry.")
         }
 
         onStatus("Extracting Alpine rootfs...")
@@ -51,12 +75,16 @@ fun bootstrapAlpine(context: Context, alpine: AlpineConfig, onStatus: (String) -
 
     val etcDir = File(rootfs, "etc").apply { mkdirs() }
     File(etcDir, "resolv.conf").writeText("nameserver 1.1.1.1\nnameserver 8.8.8.8\n")
+    val mirror = alpine.mirror.trimEnd('/')
+    File(etcDir, "apk").apply { mkdirs() }
+        .let { File(it, "repositories").writeText("$mirror/$ALPINE_BRANCH/main\n$mirror/$ALPINE_BRANCH/community\n") }
 
-    val tmpMarker = File(rootfs, "$READY_MARKER.tmp")
+    // Write extraction marker now; /.packmux_ready is only written after apk + setup succeed.
+    val tmpMarker = File(rootfs, "$EXTRACTED_MARKER.tmp")
     tmpMarker.writeText("ok\n")
     if (!tmpMarker.renameTo(marker)) {
         tmpMarker.delete()
-        throw IllegalStateException("failed to write $READY_MARKER")
+        throw IllegalStateException("failed to write $EXTRACTED_MARKER")
     }
 }
 

@@ -203,4 +203,26 @@ func TestAlpineConfigValidation(t *testing.T) {
 			t.Fatal("expected error for unsafe package name")
 		}
 	})
+
+	t.Run("custom alpine mirror derives rootfs_url", func(t *testing.T) {
+		p := writeCfg("app:\n  name: Py\n  id: io.packmux.py\n  version: 0.5.0\nruntime:\n  mode: alpine\n  alpine:\n    mirror: https://mirrors.edge.kernel.org/alpine/\n    cmd: [python3]\n")
+		cfg, err := Load(p)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if cfg.Runtime.Alpine.Mirror != "https://mirrors.edge.kernel.org/alpine" {
+			t.Fatalf("expected trimmed mirror, got %q", cfg.Runtime.Alpine.Mirror)
+		}
+		wantURL := "https://mirrors.edge.kernel.org/alpine/v3.21/releases/aarch64/" + DefaultAlpineRootfsFile
+		if cfg.Runtime.Alpine.RootfsURL != wantURL {
+			t.Fatalf("got rootfs_url %q, want %q", cfg.Runtime.Alpine.RootfsURL, wantURL)
+		}
+	})
+
+	t.Run("reject invalid alpine mirror scheme", func(t *testing.T) {
+		p := writeCfg("app:\n  name: Py\n  id: io.packmux.py\n  version: 0.5.0\nruntime:\n  mode: alpine\n  alpine:\n    mirror: ftp://example.com/alpine\n    cmd: [python3]\n")
+		if _, err := Load(p); err == nil {
+			t.Fatal("expected error for non-http(s) mirror")
+		}
+	})
 }

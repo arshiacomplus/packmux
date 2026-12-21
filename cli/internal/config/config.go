@@ -16,7 +16,9 @@ import (
 )
 
 const (
-	DefaultAlpineRootfsURL    = "https://dl-cdn.alpinelinux.org/alpine/v3.21/releases/aarch64/alpine-minirootfs-3.21.10-aarch64.tar.gz"
+	DefaultAlpineMirror       = "https://dl-cdn.alpinelinux.org/alpine"
+	DefaultAlpineRootfsFile   = "alpine-minirootfs-3.21.10-aarch64.tar.gz"
+	DefaultAlpineRootfsURL    = DefaultAlpineMirror + "/v3.21/releases/aarch64/" + DefaultAlpineRootfsFile
 	DefaultAlpineRootfsSHA256 = "fc957a820e80660eec7c1dde2b619385f153f1c04d0eb537449eb6b6c24ba107"
 
 	defaultMode   = "bundled"
@@ -51,6 +53,7 @@ type FileSpec struct {
 }
 
 type AlpineConfig struct {
+	Mirror       string   `yaml:"mirror,omitempty" json:"mirror,omitempty"`
 	RootfsURL    string   `yaml:"rootfs_url,omitempty" json:"rootfs_url"`
 	RootfsSHA256 string   `yaml:"rootfs_sha256,omitempty" json:"rootfs_sha256,omitempty"`
 	Packages     []string `yaml:"packages,omitempty" json:"packages,omitempty"`
@@ -158,8 +161,13 @@ func applyDefaults(cfg *Config) {
 		cfg.Runtime.Env["TERM"] = "xterm-256color"
 	}
 	if cfg.Runtime.Mode == "alpine" && cfg.Runtime.Alpine != nil {
+		if cfg.Runtime.Alpine.Mirror == "" {
+			cfg.Runtime.Alpine.Mirror = DefaultAlpineMirror
+		} else {
+			cfg.Runtime.Alpine.Mirror = strings.TrimRight(cfg.Runtime.Alpine.Mirror, "/")
+		}
 		if cfg.Runtime.Alpine.RootfsURL == "" {
-			cfg.Runtime.Alpine.RootfsURL = DefaultAlpineRootfsURL
+			cfg.Runtime.Alpine.RootfsURL = cfg.Runtime.Alpine.Mirror + "/v3.21/releases/aarch64/" + DefaultAlpineRootfsFile
 			if cfg.Runtime.Alpine.RootfsSHA256 == "" {
 				cfg.Runtime.Alpine.RootfsSHA256 = DefaultAlpineRootfsSHA256
 			}
@@ -258,6 +266,9 @@ func validateAlpine(a *AlpineConfig) error {
 		if arg == "" {
 			return errors.New("config: runtime.alpine.cmd entries must not be empty")
 		}
+	}
+	if !strings.HasPrefix(a.Mirror, "https://") && !strings.HasPrefix(a.Mirror, "http://") {
+		return fmt.Errorf("config: invalid runtime.alpine.mirror %q (expected http:// or https://)", a.Mirror)
 	}
 	if !strings.HasPrefix(a.RootfsURL, "https://") && !strings.HasPrefix(a.RootfsURL, "http://") {
 		return fmt.Errorf("config: invalid runtime.alpine.rootfs_url %q (expected http:// or https://)", a.RootfsURL)

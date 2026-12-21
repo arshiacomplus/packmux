@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -63,7 +64,7 @@ func main() {
 
 func run(args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: packmux <init|build|doctor|version> [options]")
+		return errors.New("usage: packmux <init|build|keygen|doctor|version> [options]")
 	}
 	switch args[0] {
 	case "version":
@@ -73,10 +74,12 @@ func run(args []string) error {
 		return runInit(args[1:])
 	case "build":
 		return runBuild(args[1:])
+	case "keygen":
+		return runKeygen(args[1:])
 	case "doctor":
 		return runDoctor(args[1:])
 	default:
-		return fmt.Errorf("unknown command %q (expected init, build, doctor, or version)", args[0])
+		return fmt.Errorf("unknown command %q (expected init, build, keygen, doctor, or version)", args[0])
 	}
 }
 
@@ -244,9 +247,10 @@ func runBuild(args []string) error {
 	cfgPath := fs.String("c", "packmux.yaml", "path to packmux.yaml")
 	templatePath := fs.String("t", "", "path to template APK")
 	outputPath := fs.String("o", "", "output APK path (default: <app.id>.apk)")
-	ksPath := fs.String("keystore", "", "path to signing keystore")
-	ksPass := fs.String("ks-pass", "", "keystore password")
-	ksAlias := fs.String("ks-alias", "", "keystore key alias")
+	ksPath := fs.String("keystore", "", "path to signing keystore (env: PACKMUX_KEYSTORE or PACKMUX_KEYSTORE_B64)")
+	ksPass := fs.String("ks-pass", "", "keystore password (env: PACKMUX_KEYSTORE_PASS)")
+	ksAlias := fs.String("ks-alias", "", "keystore key alias (env: PACKMUX_KEY_ALIAS)")
+	ksKeyPass := fs.String("ks-key-pass", "", "key password (env: PACKMUX_KEY_PASS, defaults to keystore password)")
 
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -280,6 +284,7 @@ func runBuild(args []string) error {
 		Keystore: *ksPath,
 		Pass:     *ksPass,
 		Alias:    *ksAlias,
+		KeyPass:  *ksKeyPass,
 	}
 
 	if err := builder.Build(cfg, tpl, absOut, version, signOpts); err != nil {
@@ -287,6 +292,51 @@ func runBuild(args []string) error {
 	}
 
 	fmt.Printf("built %s (%s %s, %s)\n", out, cfg.App.ID, cfg.App.Version, cfg.Runtime.Arch)
+	return nil
+}
+
+func runKeygen(args []string) error {
+	fs := flag.NewFlagSet("keygen", flag.ContinueOnError)
+	outPath := fs.String("out", "packmux-release.keystore", "output keystore path")
+	alias := fs.String("alias", "packmux", "keystore key alias")
+	pass := fs.String("pass", "", "keystore password (random 24-char password if omitted)")
+	dname := fs.String("dname", "CN=Packmux App,O=Packmux,C=US", "certificate distinguished name")
+	printCI := fs.Bool("print-ci", false, "print base64 keystore and GitHub Secrets names")
+	force := fs.Bool("force", false, "overwrite existing keystore")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+
+	generatedPass := false
+	ksPass := *pass
+	if ksPass == "" {
+		var err error
+		ksPass, err = signer.RandomPassword(24)
+		if err != nil {
+			return err
+		}
+		generatedPass = true
+	}
+
+	if err := signer.GenerateKeystore(*outPath, *alias, ksPass, *dname, *force); err != nil {
+		return err
+	}
+
+	fmt.Printf("created keystore %s (alias: %s)\n", *outPath, *alias)
+	if generatedPass {
+		fmt.Printf("password: %s\n", ksPass)
+	}
+	if *printCI {
+		raw, err := os.ReadFile(*outPath)
+		if err != nil {
+			return fmt.Errorf("read keystore %s: %w", *outPath, err)
+		}
+		fmt.Println("GitHub Secrets:")
+		fmt.Printf("PACKMUX_KEYSTORE_B64=%s\n", base64.StdEncoding.EncodeToString(raw))
+		fmt.Printf("PACKMUX_KEYSTORE_PASS=%s\n", ksPass)
+		fmt.Printf("PACKMUX_KEY_ALIAS=%s\n", *alias)
+		fmt.Printf("PACKMUX_KEY_PASS=%s\n", ksPass)
+	}
 	return nil
 }
 

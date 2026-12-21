@@ -13,6 +13,7 @@ data class PackUiConfig(
 )
 
 data class AlpineConfig(
+    val mirror: String,
     val rootfsUrl: String,
     val rootfsSha256: String,
     val packages: List<String>,
@@ -53,11 +54,13 @@ fun loadPackConfig(context: Context): PackConfig {
 
     val bundleHash = root.optString("bundle_hash", "")
     val alpine = root.optJSONObject("alpine")?.let { obj ->
+        val mirror = obj.optString("mirror", "https://dl-cdn.alpinelinux.org/alpine").trimEnd('/')
         val rootfsUrl = obj.getString("rootfs_url")
         val cmd = obj.getJSONArray("cmd").toStringList()
         require(rootfsUrl.isNotBlank()) { "packmux.json: 'alpine.rootfs_url' must not be blank" }
         require(cmd.isNotEmpty()) { "packmux.json: 'alpine.cmd' must not be empty" }
         AlpineConfig(
+            mirror = mirror,
             rootfsUrl = rootfsUrl,
             rootfsSha256 = obj.optString("rootfs_sha256", ""),
             packages = obj.optJSONArray("packages")?.toStringList() ?: emptyList(),

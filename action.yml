@@ -1,0 +1,109 @@
+name: packmux
+description: Package an arm64-v8a CLI/TUI binary or Alpine app into a standalone Android APK using packmux.
+
+inputs:
+  version:
+    description: packmux release tag to download (e.g. v0.5.0) or "latest".
+    required: false
+    default: latest
+  working-directory:
+    description: Directory containing packmux.yaml.
+    required: false
+    default: .
+  config:
+    description: Path to packmux.yaml (relative to working-directory).
+    required: false
+    default: packmux.yaml
+  output:
+    description: Optional output APK path passed to -o.
+    required: false
+    default: ""
+
+outputs:
+  apk-path:
+    description: Resolved path to the built APK.
+    value: ${{ steps.build.outputs.apk-path }}
+
+runs:
+  using: composite
+  steps:
+    - name: Ensure Android build tools and apktool
+      shell: bash
+      run: |
+        set -euo pipefail
+        if ! command -v zipalign >/dev/null 2>&1 || ! command -v apksigner >/dev/null 2>&1; then
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          if [ -z "$SDK" ] || [ ! -d "$SDK/build-tools" ]; then
+            echo "error: zipalign/apksigner not found and ANDROID_HOME/build-tools is missing" >&2
+            exit 1
+          fi
+          BT="$(ls -1d "$SDK"/build-tools/* | sort -V | tail -n 1)"
+          echo "$BT" >> "$GITHUB_PATH"
+        fi
+        if ! command -v keytool >/dev/null 2>&1; then
+          echo "error: keytool not found (set up JDK 17 before running this action)" >&2
+          exit 1
+        fi
+        if ! command -v apktool >/dev/null 2>&1; then
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq apktool >/dev/null
+        fi
+
+    - name: Install packmux
+      shell: bash
+      env:
+        PACKMUX_VERSION: ${{ inputs.version }}
+      run: |
+        set -euo pipefail
+        REPO="arshiacomplus/packmux"
+        if [ "$PACKMUX_VERSION" = "latest" ]; then
+          BASE_URL="https://github.com/${REPO}/releases/latest/download"
+        else
+          BASE_URL="https://github.com/${REPO}/releases/download/${PACKMUX_VERSION}"
+        fi
+        ASSET="packmux-linux-amd64"
+        TMP="$(mktemp -d)"
+        trap 'rm -rf "$TMP"' EXIT
+        curl -fsSL -o "$TMP/SHA256SUMS.txt" "${BASE_URL}/SHA256SUMS.txt"
+        curl -fsSL -o "$TMP/$ASSET" "${BASE_URL}/${ASSET}"
+        EXPECTED="$(awk -v name="$ASSET" '$2 == name || $2 == "*"name {print $1; exit}' "$TMP/SHA256SUMS.txt")"
+        if [ -z "$EXPECTED" ]; then
+          echo "error: ${ASSET} not found in SHA256SUMS.txt" >&2
+          exit 1
+        fi
+        ACTUAL="$(sha256sum "$TMP/$ASSET" | awk '{print $1}')"
+        if [ "$ACTUAL" != "$EXPECTED" ]; then
+          echo "error: checksum mismatch for ${ASSET} (got ${ACTUAL}, expected ${EXPECTED})" >&2
+          exit 1
+        fi
+        BIN_DIR="$RUNNER_TEMP/packmux-bin"
+        mkdir -p "$BIN_DIR"
+        install -m 755 "$TMP/$ASSET" "$BIN_DIR/packmux"
+        echo "$BIN_DIR" >> "$GITHUB_PATH"
+
+    - name: Build APK
+      id: build
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        PACKMUX_CONFIG: ${{ inputs.config }}
+        PACKMUX_OUTPUT: ${{ inputs.output }}
+      run: |
+        set -euo pipefail
+        packmux doctor
+        BUILD_ARGS=(-c "$PACKMUX_CONFIG")
+        if [ -n "$PACKMUX_OUTPUT" ]; then
+          BUILD_ARGS+=(-o "$PACKMUX_OUTPUT")
+        fi
+        OUT="$(packmux build "${BUILD_ARGS[@]}")"
+        echo "$OUT"
+        if [ -n "$PACKMUX_OUTPUT" ]; then
+          APK_REL="$PACKMUX_OUTPUT"
+        else
+          APK_REL="$(printf '%s\n' "$OUT" | sed -n 's/^built \([^ ]*\) (.*/\1/p' | tail -n 1)"
+        fi
+        if [ -z "$APK_REL" ] || [ ! -f "$APK_REL" ]; then
+          echo "error: could not determine built APK path" >&2
+          exit 1
+        fi
+        echo "apk-path=$(realpath "$APK_REL")" >> "$GITHUB_OUTPUT"

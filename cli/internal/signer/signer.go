@@ -1,8 +1,11 @@
 package signer
 
 import (
+	"crypto/rand"
+	"encoding/base64"
 	"errors"
 	"fmt"
+	"math/big"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -12,14 +15,32 @@ import (
 )
 
 const (
-	defaultDebugAlias = "androiddebugkey"
-	defaultDebugPass  = "android"
+	defaultDebugAlias   = "androiddebugkey"
+	defaultDebugPass    = "android"
+	defaultReleaseAlias = "packmux"
+	passwordAlphabet    = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
 )
 
 type Options struct {
 	Keystore string
 	Pass     string
 	Alias    string
+	KeyPass  string
+}
+
+type ResolvedKeystore struct {
+	Path     string
+	Pass     string
+	Alias    string
+	KeyPass  string
+	IsDebug  bool
+	TempFile string
+}
+
+func (k *ResolvedKeystore) Cleanup() {
+	if k.TempFile != "" {
+		_ = os.Remove(k.TempFile)
+	}
 }
 
 func AlignAndSign(unsignedAPK, outputAPK string, opts Options) error {
@@ -37,9 +58,16 @@ func AlignAndSign(unsignedAPK, outputAPK string, opts Options) error {
 		return fmt.Errorf("zipalign failed: %w", err)
 	}
 
-	ksPath, ksPass, ksAlias, err := resolveKeystore(opts)
+	ks, err := ResolveKeystore(opts)
 	if err != nil {
 		return err
+	}
+	defer ks.Cleanup()
+
+	if ks.IsDebug {
+		fmt.Fprintln(os.Stderr, "signing with local debug keystore (set --keystore or PACKMUX_KEYSTORE_B64 for release builds)")
+	} else {
+		fmt.Fprintf(os.Stderr, "signing with release keystore (alias: %s)\n", ks.Alias)
 	}
 
 	if err := os.MkdirAll(filepath.Dir(outputAPK), 0o755); err != nil {
@@ -48,10 +76,10 @@ func AlignAndSign(unsignedAPK, outputAPK string, opts Options) error {
 
 	err = runCmd(
 		apksigner, "sign",
-		"--ks", ksPath,
-		"--ks-pass", "pass:"+ksPass,
-		"--ks-key-alias", ksAlias,
-		"--key-pass", "pass:"+ksPass,
+		"--ks", ks.Path,
+		"--ks-pass", "pass:"+ks.Pass,
+		"--ks-key-alias", ks.Alias,
+		"--key-pass", "pass:"+ks.KeyPass,
 		"--out", outputAPK,
 		alignedAPK,
 	)
@@ -61,59 +89,179 @@ func AlignAndSign(unsignedAPK, outputAPK string, opts Options) error {
 	return nil
 }
 
-func resolveKeystore(opts Options) (path, pass, alias string, err error) {
-	if opts.Keystore != "" {
-		if opts.Pass == "" || opts.Alias == "" {
-			return "", "", "", errors.New("custom --keystore requires both --ks-pass and --ks-alias")
+func ResolveKeystore(opts Options) (*ResolvedKeystore, error) {
+	ksPath := opts.Keystore
+	if ksPath == "" {
+		ksPath = os.Getenv("PACKMUX_KEYSTORE")
+	}
+	ksB64 := ""
+	if ksPath == "" {
+		ksB64 = os.Getenv("PACKMUX_KEYSTORE_B64")
+	}
+
+	ksPass := opts.Pass
+	if ksPass == "" {
+		ksPass = os.Getenv("PACKMUX_KEYSTORE_PASS")
+	}
+	ksAlias := opts.Alias
+	if ksAlias == "" {
+		ksAlias = os.Getenv("PACKMUX_KEY_ALIAS")
+	}
+	keyPass := opts.KeyPass
+	if keyPass == "" {
+		keyPass = os.Getenv("PACKMUX_KEY_PASS")
+	}
+
+	if ksPath != "" {
+		if ksPass == "" {
+			return nil, errors.New("custom keystore requires --ks-pass or PACKMUX_KEYSTORE_PASS")
 		}
-		info, statErr := os.Stat(opts.Keystore)
-		if statErr != nil {
-			return "", "", "", fmt.Errorf("keystore %s: %w", opts.Keystore, statErr)
+		if ksAlias == "" {
+			ksAlias = defaultReleaseAlias
+		}
+		if keyPass == "" {
+			keyPass = ksPass
+		}
+		info, err := os.Stat(ksPath)
+		if err != nil {
+			return nil, fmt.Errorf("keystore %s: %w", ksPath, err)
 		}
 		if info.IsDir() {
-			return "", "", "", fmt.Errorf("keystore %s is a directory", opts.Keystore)
+			return nil, fmt.Errorf("keystore %s is a directory", ksPath)
 		}
-		return opts.Keystore, opts.Pass, opts.Alias, nil
+		return &ResolvedKeystore{
+			Path:    ksPath,
+			Pass:    ksPass,
+			Alias:   ksAlias,
+			KeyPass: keyPass,
+			IsDebug: false,
+		}, nil
+	}
+
+	if strings.TrimSpace(ksB64) != "" {
+		if ksPass == "" {
+			return nil, errors.New("PACKMUX_KEYSTORE_B64 requires --ks-pass or PACKMUX_KEYSTORE_PASS")
+		}
+		if ksAlias == "" {
+			ksAlias = defaultReleaseAlias
+		}
+		if keyPass == "" {
+			keyPass = ksPass
+		}
+		cleaned := strings.NewReplacer("\n", "", "\r", "", " ", "", "\t", "").Replace(ksB64)
+		raw, err := base64.StdEncoding.DecodeString(cleaned)
+		if err != nil {
+			return nil, fmt.Errorf("decode PACKMUX_KEYSTORE_B64: %w", err)
+		}
+		tmp, err := os.CreateTemp("", "packmux-ks-*.keystore")
+		if err != nil {
+			return nil, fmt.Errorf("create temp keystore: %w", err)
+		}
+		tmpPath := tmp.Name()
+		if err := os.Chmod(tmpPath, 0o600); err != nil {
+			tmp.Close()
+			_ = os.Remove(tmpPath)
+			return nil, fmt.Errorf("chmod temp keystore: %w", err)
+		}
+		if _, err := tmp.Write(raw); err != nil {
+			tmp.Close()
+			_ = os.Remove(tmpPath)
+			return nil, fmt.Errorf("write temp keystore: %w", err)
+		}
+		if err := tmp.Close(); err != nil {
+			_ = os.Remove(tmpPath)
+			return nil, fmt.Errorf("close temp keystore: %w", err)
+		}
+		return &ResolvedKeystore{
+			Path:     tmpPath,
+			Pass:     ksPass,
+			Alias:    ksAlias,
+			KeyPass:  keyPass,
+			IsDebug:  false,
+			TempFile: tmpPath,
+		}, nil
 	}
 
 	home, err := os.UserHomeDir()
 	if err != nil {
-		return "", "", "", fmt.Errorf("resolve home directory: %w", err)
+		return nil, fmt.Errorf("resolve home directory: %w", err)
 	}
-	ksPath := filepath.Join(home, ".config", "packmux", "debug.keystore")
-	if _, err := os.Stat(ksPath); errors.Is(err, os.ErrNotExist) {
-		if err := createDebugKeystore(ksPath); err != nil {
-			return "", "", "", err
+	debugPath := filepath.Join(home, ".config", "packmux", "debug.keystore")
+	if _, err := os.Stat(debugPath); errors.Is(err, os.ErrNotExist) {
+		if err := GenerateKeystore(debugPath, defaultDebugAlias, defaultDebugPass, "CN=Packmux Debug,O=Packmux,C=US", false); err != nil {
+			return nil, fmt.Errorf("create debug keystore: %w", err)
 		}
 	} else if err != nil {
-		return "", "", "", fmt.Errorf("stat debug keystore %s: %w", ksPath, err)
+		return nil, fmt.Errorf("stat debug keystore %s: %w", debugPath, err)
 	}
-	return ksPath, defaultDebugPass, defaultDebugAlias, nil
+	return &ResolvedKeystore{
+		Path:    debugPath,
+		Pass:    defaultDebugPass,
+		Alias:   defaultDebugAlias,
+		KeyPass: defaultDebugPass,
+		IsDebug: true,
+	}, nil
 }
 
-func createDebugKeystore(path string) error {
+func GenerateKeystore(path, alias, pass, dname string, force bool) error {
+	if strings.TrimSpace(alias) == "" {
+		return errors.New("keystore alias must not be empty")
+	}
+	if len(pass) < 6 {
+		return errors.New("keystore password must be at least 6 characters")
+	}
+	if !force {
+		if _, err := os.Stat(path); err == nil {
+			return fmt.Errorf("keystore %s already exists (pass --force to overwrite)", path)
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("stat keystore %s: %w", path, err)
+		}
+	}
 	keytool, err := exec.LookPath("keytool")
 	if err != nil {
-		return errors.New("keytool not found in PATH (required to create debug keystore)")
+		return errors.New("keytool not found in PATH")
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return fmt.Errorf("create keystore directory: %w", err)
 	}
+	if force {
+		_ = os.Remove(path)
+	}
 	err = runCmd(
 		keytool, "-genkeypair",
+		"-storetype", "PKCS12",
 		"-keystore", path,
-		"-storepass", defaultDebugPass,
-		"-alias", defaultDebugAlias,
-		"-keypass", defaultDebugPass,
+		"-storepass", pass,
+		"-alias", alias,
+		"-keypass", pass,
 		"-keyalg", "RSA",
 		"-keysize", "2048",
 		"-validity", "10000",
-		"-dname", "CN=Packmux Debug,O=Packmux,C=US",
+		"-dname", dname,
 	)
 	if err != nil {
-		return fmt.Errorf("create debug keystore: %w", err)
+		return fmt.Errorf("keytool failed: %w", err)
+	}
+	if err := os.Chmod(path, 0o600); err != nil {
+		return fmt.Errorf("chmod keystore: %w", err)
 	}
 	return nil
+}
+
+func RandomPassword(length int) (string, error) {
+	if length <= 0 {
+		return "", errors.New("password length must be positive")
+	}
+	max := big.NewInt(int64(len(passwordAlphabet)))
+	out := make([]byte, length)
+	for i := range out {
+		n, err := rand.Int(rand.Reader, max)
+		if err != nil {
+			return "", fmt.Errorf("generate random password: %w", err)
+		}
+		out[i] = passwordAlphabet[n.Int64()]
+	}
+	return string(out), nil
 }
 
 func FindBuildTool(name string) (string, error) {
