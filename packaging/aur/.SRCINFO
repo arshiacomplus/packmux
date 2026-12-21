@@ -1,6 +1,6 @@
 pkgbase = packmux-bin
 	pkgdesc = Bundle CLI and TUI apps into standalone Android APKs
-	pkgver = 0.3.0
+	pkgver = 0.5.0
 	pkgrel = 1
 	url = https://github.com/arshiacomplus/packmux
 	arch = x86_64
@@ -13,9 +13,9 @@ pkgbase = packmux-bin
 	conflicts = packmux
 	options = !strip
 	options = !debug
-	source_x86_64 = packmux-0.3.0-x86_64::https://github.com/arshiacomplus/packmux/releases/download/v0.3.0/packmux-linux-amd64
-	sha256sums_x86_64 = f9859be04d619b12ef2651cc1999a2050201644c0002cd60d46b6231ff0bc9c2
-	source_aarch64 = packmux-0.3.0-aarch64::https://github.com/arshiacomplus/packmux/releases/download/v0.3.0/packmux-linux-arm64
-	sha256sums_aarch64 = fd57d07a5005d2eceee598dbf40dc062d86c630f74457b06e271a430d6362907
+	source_x86_64 = packmux-0.5.0-x86_64::https://github.com/arshiacomplus/packmux/releases/download/v0.5.0/packmux-linux-amd64
+	sha256sums_x86_64 = d9446116431fce1fb90eb8e16e702c2c44181ad063e8209431af4d04b2e2ddfe
+	source_aarch64 = packmux-0.5.0-aarch64::https://github.com/arshiacomplus/packmux/releases/download/v0.5.0/packmux-linux-arm64
+	sha256sums_aarch64 = 63216a2015aab4becbbe7945cbdf0fe9fc5ee01a700a4fefcd6f599e4f3d1062
 
 pkgname = packmux-bin

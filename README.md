@@ -21,7 +21,9 @@ Package an `arm64-v8a` CLI or TUI binary—or an Alpine/Python app—into a stan
 | `targetSdk` | `33` | `28` (required for `proot` exec in `$HOME/rootfs`) |
 | Permissions | None | `android.permission.INTERNET` |
 | Typical APK size | ~0.7–2 MB (template + binary) | ~0.85 MB + first-boot Alpine rootfs (~3.8 MB) |
-| Runtime | Extracts `libpackmux_entry.so` and runs directly | Runs `proot` + Alpine 3.21; installs `packages` once on first boot |
+| Runtime | Extracts `libpackmux_entry.so` and runs directly | Runs `proot` + Alpine 3.21 (retry + configurable `alpine.mirror`); installs `packages` once on first boot |
+
+Current target architecture support is `arm64-v8a` only.
 
 ## Quickstart
 
@@ -128,7 +130,7 @@ packmux keygen --out packmux-release.keystore --alias packmux --print-ci
 ## Editor & AI Agent Support
 
 - Add `# yaml-language-server: $schema=https://raw.githubusercontent.com/arshiacomplus/packmux/main/schema/packmux.schema.json` to `packmux.yaml` for validation and autocompletion in VS Code, Neovim, and Zed.
-- See [llms.txt](llms.txt) for a compact CLI/schema reference and [skills/packmux/SKILL.md](skills/packmux/SKILL.md) for a portable coding-agent skill.
+- See [llms.txt](llms.txt) for a compact CLI/schema reference, [skills/packmux/SKILL.md](skills/packmux/SKILL.md) for a portable coding-agent skill, and `--json` output on `packmux doctor` / `packmux init --auto`.
 
 ## License
 
