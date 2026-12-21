@@ -1,0 +1,207 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://raw.githubusercontent.com/arshiacomplus/packmux/main/schema/packmux.schema.json",
+  "title": "packmux configuration",
+  "description": "Configuration schema for packmux v0.3.0 (packmux.yaml).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["app", "runtime"],
+  "properties": {
+    "app": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "id", "version"],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S",
+          "description": "Launcher label displayed on Android."
+        },
+        "id": {
+          "type": "string",
+          "pattern": "^[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+$",
+          "description": "Reverse-DNS Android package ID (e.g. io.packmux.sysdash)."
+        },
+        "version": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S",
+          "description": "Android versionName."
+        },
+        "icon": {
+          "type": "string",
+          "description": "Optional PNG path (relative to packmux.yaml) copied to res/mipmap-xxhdpi/ic_launcher.png."
+        }
+      }
+    },
+    "runtime": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "mode": {
+          "type": "string",
+          "enum": ["bundled", "alpine"],
+          "default": "bundled",
+          "description": "bundled runs a native arm64-v8a binary directly (targetSdk 33). alpine runs inside proot + Alpine 3.21 (targetSdk 28, INTERNET)."
+        },
+        "arch": {
+          "type": "string",
+          "enum": ["arm64-v8a"],
+          "default": "arm64-v8a",
+          "description": "Target Android ABI."
+        },
+        "entry": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Path to 64-bit little-endian ELF (EM_AARCH64) binary. Required for bundled mode; forbidden for alpine mode."
+        },
+        "args": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "description": "Arguments passed to libpackmux_entry.so in bundled mode."
+        },
+        "env": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {
+            "TERM": "xterm-256color"
+          },
+          "description": "Extra environment variables. HOME, TMPDIR, and LD_LIBRARY_PATH are set at runtime."
+        },
+        "files": {
+          "type": "array",
+          "description": "Files or directories bundled into assets/bundle/ and extracted to $HOME (mounted at /app in alpine mode) when bundle_hash changes.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["src"],
+            "properties": {
+              "src": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Source file or directory path (relative to packmux.yaml). Symlinks are rejected."
+              },
+              "dest": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Clean relative destination path under $HOME (defaults to basename of src).",
+                "not": {
+                  "anyOf": [
+                    { "const": "." },
+                    { "pattern": "^[/\\\\]" },
+                    { "pattern": "(^|[/\\\\])\\.\\.([/\\\\]|$)" }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "libs": {
+          "type": "array",
+          "description": "Additional aarch64 ELF libraries named lib*.so copied to lib/arm64-v8a/ with mode 0755.",
+          "items": {
+            "type": "string",
+            "pattern": "(^|[/\\\\])lib.+\\.so$"
+          }
+        },
+        "alpine": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["cmd"],
+          "description": "Alpine proot configuration. Required for alpine mode; forbidden for bundled mode.",
+          "properties": {
+            "rootfs_url": {
+              "type": "string",
+              "pattern": "^https?://",
+              "default": "https://dl-cdn.alpinelinux.org/alpine/v3.21/releases/aarch64/alpine-minirootfs-3.21.10-aarch64.tar.gz",
+              "description": "Alpine aarch64 minirootfs .tar.gz URL downloaded on first boot."
+            },
+            "rootfs_sha256": {
+              "type": "string",
+              "pattern": "^[0-9A-Fa-f]{64}$",
+              "default": "fc957a820e80660eec7c1dde2b619385f153f1c04d0eb537449eb6b6c24ba107",
+              "description": "Expected SHA-256 hex digest for rootfs_url."
+            },
+            "packages": {
+              "type": "array",
+              "description": "Alpine packages installed once via apk add --no-cache on first boot.",
+              "items": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_.+~-]+$"
+              }
+            },
+            "setup": {
+              "type": "array",
+              "description": "Shell commands executed once inside Alpine on first boot (after apk add).",
+              "items": {
+                "type": "string"
+              }
+            },
+            "cmd": {
+              "type": "array",
+              "minItems": 1,
+              "description": "Command and arguments executed via exec inside Alpine (working directory /app).",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          }
+        }
+      },
+      "if": {
+        "required": ["mode"],
+        "properties": {
+          "mode": { "const": "alpine" }
+        }
+      },
+      "then": {
+        "required": ["alpine"],
+        "not": { "required": ["entry"] }
+      },
+      "else": {
+        "required": ["entry"],
+        "not": { "required": ["alpine"] }
+      }
+    },
+    "ui": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "bg": {
+          "type": "string",
+          "pattern": "^#([0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})$",
+          "default": "#1C1B1A",
+          "description": "Terminal background hex color (#RRGGBB or #AARRGGBB)."
+        },
+        "fg": {
+          "type": "string",
+          "pattern": "^#([0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})$",
+          "default": "#ECE6DC",
+          "description": "Terminal foreground hex color (#RRGGBB or #AARRGGBB)."
+        },
+        "accent": {
+          "type": "string",
+          "pattern": "^#([0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})$",
+          "default": "#D89A7A",
+          "description": "Cursor and key-bar pressed highlight hex color (#RRGGBB or #AARRGGBB)."
+        },
+        "keys": {
+          "type": "array",
+          "default": ["UP", "DOWN", "LEFT", "RIGHT", "ENTER", "ESC", "TAB", "CTRL+C"],
+          "description": "Buttons displayed in ExtraKeysBar.",
+          "items": {
+            "type": "string",
+            "enum": ["UP", "DOWN", "LEFT", "RIGHT", "ENTER", "ESC", "TAB", "CTRL+C"]
+          }
+        }
+      }
+    }
+  }
+}

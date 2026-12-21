@@ -1,0 +1,50 @@
+# packmux (v0.3.0)
+
+> Package an `arm64-v8a` CLI/TUI binary—or an Alpine/Python app—into a standalone Android APK backed by Termux's `terminal-view`, without Gradle at pack time.
+
+## Install & CLI
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/arshiacomplus/packmux/main/install.sh | sh
+packmux doctor
+packmux init [--name NAME] [--id ID] [--entry PATH] [--force]
+packmux build [-c packmux.yaml] [-t template.apk] [-o output.apk] [--keystore path --ks-pass pass --ks-alias alias]
+packmux version
+```
+
+Host tools required by `packmux build`: `apktool`, `keytool`, `zipalign`, `apksigner` (`zipalign`/`apksigner` are auto-discovered from `PATH` or `$ANDROID_HOME/build-tools/<latest>/`).
+
+## Environment Overrides
+
+- `PACKMUX_TEMPLATE`: path to `packmux-template.apk` (skips local lookup and auto-download)
+- `PACKMUX_PROOT_DIR`: directory containing `libproot.so`, `libproot_loader.so`, `libtalloc.so`, `libandroid-shmem.so`
+- `ANDROID_HOME` (or `ANDROID_SDK_ROOT`): Android SDK root used to locate `build-tools/`
+
+Without overrides, `packmux` checks local repo builds, then `<os.UserCacheDir()>/packmux/`, then downloads from GitHub Releases and verifies `SHA256SUMS.txt`.
+
+## Runtime Modes
+
+- `mode: bundled` (default): `targetSdk 33`, no extra permissions, requires `runtime.entry` (64-bit little-endian ELF, `EM_AARCH64`), forbids `runtime.alpine`. Copies entry to `lib/arm64-v8a/libpackmux_entry.so` and runs directly. Optional `runtime.libs` must be named `lib*.so` and must not collide with `libpackmux_entry.so`, `libtermux.so`, or (in alpine mode) the 4 proot libs.
+- `mode: alpine`: `targetSdk 28`, adds `android.permission.INTERNET`, requires `runtime.alpine.cmd`, forbids `runtime.entry`. Injects patched `proot` runtime (`libproot.so`, `libproot_loader.so`, `libtalloc.so`, `libandroid-shmem.so`). On first boot, downloads/verifies Alpine 3.21.10 `aarch64` minirootfs into `$HOME/rootfs`, runs `apk add --no-cache` for `alpine.packages` and `alpine.setup` once, binds `$HOME:/app`, unsets Android `LD_LIBRARY_PATH` inside the musl guest, and runs `exec <cmd...>`.
+
+## `packmux.yaml` Fields
+
+Top-level keys (`additionalProperties` rejected by `packmux`):
+- `app`: `name` (req), `id` (req, reverse-DNS), `version` (req), `icon` (opt PNG)
+- `runtime`: `mode` (`bundled` | `alpine`), `arch` (`arm64-v8a`), `entry`, `args`, `env`, `files` (`src`, opt `dest`), `libs` (`lib*.so`), `alpine` (`rootfs_url`, `rootfs_sha256`, `packages`, `setup`, `cmd`)
+- `ui`: `bg` (`#1C1B1A`), `fg` (`#ECE6DC`), `accent` (`#D89A7A`), `keys` (subset of `UP`, `DOWN`, `LEFT`, `RIGHT`, `ENTER`, `ESC`, `TAB`, `CTRL+C`)
+
+Relative paths (`entry`, `files[].src`, `libs[]`, `icon`) resolve relative to `packmux.yaml`. Symlinks inside `runtime.files` directories are rejected. `dest` must be a clean relative path with no leading `/` or `..`.
+
+## Unrooted Android Pitfalls
+
+- Prefer Alpine native `py3-*` packages in `alpine.packages` over `pip` source builds (avoids compiling C/Rust extensions on-device).
+- Never hardcode `/data/data/com.termux` or `/sdcard` / `/storage/emulated/0` writes. Write state relative to cwd (`./` or `$HOME`, which is `/app` in `alpine` mode).
+- Raw ICMP sockets fail without root (`Operation not permitted`). Use unprivileged ICMP (`SOCK_DGRAM`, `IPPROTO_ICMP`) or TCP/UDP probes instead.
+- Android `PackageManager` only extracts native libraries matching `lib*.so` (not `libfoo.so.2`).
+
+## Links
+
+- JSON Schema: `schema/packmux.schema.json`
+- Agent Skill: `skills/packmux/SKILL.md`
+- Examples: `examples/hello-tui/`, `examples/sysdash/`, `examples/py-tui/`

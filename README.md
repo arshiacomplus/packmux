@@ -98,6 +98,11 @@ Relative paths (`entry`, `files[].src`, `libs[]`, `icon`) are resolved relative 
 - `zipalign` and `apksigner` (in `PATH` or `$ANDROID_HOME/build-tools/<latest>/`)
 - `keytool` (in `PATH`; creates `~/.config/packmux/debug.keystore` once if `--keystore` is omitted)
 
+## Editor & AI Agent Support
+
+- Add `# yaml-language-server: $schema=https://raw.githubusercontent.com/arshiacomplus/packmux/main/schema/packmux.schema.json` to `packmux.yaml` for validation and autocompletion in VS Code, Neovim, and Zed.
+- See [llms.txt](llms.txt) for a compact CLI/schema reference and [skills/packmux/SKILL.md](skills/packmux/SKILL.md) for a portable coding-agent skill.
+
 ## License
 
 `packmux` and `template-app` are licensed under **GPLv3** (linking Termux's `terminal-emulator` and `terminal-view`). Binaries and scripts you package with `packmux` retain their own licenses.
