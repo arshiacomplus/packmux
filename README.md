@@ -36,11 +36,13 @@ Run `packmux doctor` to check required tools and template cache status. On first
 ## Commands
 
 ```text
-packmux init [--name NAME] [--id ID] [--entry PATH] [--force]
+packmux init [--auto] [--dry-run] [--json] [--name NAME] [--id ID] [--entry PATH] [--force]
 packmux build [-c packmux.yaml] [-t template.apk] [-o output.apk] [--keystore path --ks-pass pass --ks-alias alias]
-packmux doctor
+packmux doctor [--json]
 packmux version
 ```
+
+`packmux init --auto` detects Go, Rust, Python, Node.js, or shell projects offline, maps Python dependencies to native Alpine `py3-*` packages (falling back to `pip3` only for unmapped packages), emits read-only Android compatibility warnings, and writes a schema-validated `packmux.yaml`.
 
 Template resolution when `-t` is omitted: `PACKMUX_TEMPLATE` → local `template-app/` build → `<cache>/packmux/<tag>/packmux-template.apk` → GitHub Release download.
 `proot` resolution for `alpine`: `PACKMUX_PROOT_DIR` → `<cache>/packmux/proot-<arch>` → local `dist/proot-<arch>` → GitHub Release download.

@@ -6,11 +6,13 @@
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/arshiacomplus/packmux/main/install.sh | sh
-packmux doctor
-packmux init [--name NAME] [--id ID] [--entry PATH] [--force]
+packmux doctor [--json]
+packmux init [--auto] [--dry-run] [--json] [--name NAME] [--id ID] [--entry PATH] [--force]
 packmux build [-c packmux.yaml] [-t template.apk] [-o output.apk] [--keystore path --ks-pass pass --ks-alias alias]
 packmux version
 ```
+
+`packmux init --auto` scans the project offline (Go, Rust, Python, Node.js, shell), maps Python deps to Alpine `py3-*` packages (using `pip3` only for unmapped deps), reports read-only Android warnings (`termux-path`, `termux-pkg`, `external-storage`, `raw-ping`), and prints or writes schema-headed `packmux.yaml`. Use `--dry-run --json` for machine-readable planning.
 
 Host tools required by `packmux build`: `apktool`, `keytool`, `zipalign`, `apksigner` (`zipalign`/`apksigner` are auto-discovered from `PATH` or `$ANDROID_HOME/build-tools/<latest>/`).
 

@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/arshiacomplus/packmux/internal/config"
+	"github.com/arshiacomplus/packmux/internal/detect"
 	"gopkg.in/yaml.v3"
 )
 
@@ -19,8 +20,8 @@ func TestSanitizeSlug(t *testing.T) {
 		"sysdash":     "sysdash",
 	}
 	for in, want := range cases {
-		if got := sanitizeSlug(in); got != want {
-			t.Errorf("sanitizeSlug(%q) = %q, want %q", in, got, want)
+		if got := detect.SanitizeSlug(in); got != want {
+			t.Errorf("SanitizeSlug(%q) = %q, want %q", in, got, want)
 		}
 	}
 }
@@ -47,6 +48,9 @@ func TestRunInit(t *testing.T) {
 	data, err := os.ReadFile("packmux.yaml")
 	if err != nil {
 		t.Fatalf("read packmux.yaml: %v", err)
+	}
+	if !strings.HasPrefix(string(data), schemaHeader) {
+		t.Fatalf("expected schema header at top of packmux.yaml, got:\n%s", data)
 	}
 
 	var cfg config.Config
@@ -77,5 +81,10 @@ func TestRunInit(t *testing.T) {
 	}
 	if cfg.App.Name != "Custom" || cfg.App.ID != "io.example.custom" || cfg.Runtime.Entry != "./bin/custom" {
 		t.Fatalf("unexpected overridden config: %+v", cfg)
+	}
+
+	// --dry-run must succeed even when packmux.yaml already exists without --force.
+	if err := runInit([]string{"--dry-run", "--json"}); err != nil {
+		t.Fatalf("runInit --dry-run --json failed: %v", err)
 	}
 }

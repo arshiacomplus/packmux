@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -11,12 +12,47 @@ import (
 
 	"github.com/arshiacomplus/packmux/internal/builder"
 	"github.com/arshiacomplus/packmux/internal/config"
+	"github.com/arshiacomplus/packmux/internal/detect"
 	"github.com/arshiacomplus/packmux/internal/signer"
 	"github.com/arshiacomplus/packmux/internal/template"
 	"gopkg.in/yaml.v3"
 )
 
+const schemaHeader = "# yaml-language-server: $schema=https://raw.githubusercontent.com/arshiacomplus/packmux/main/schema/packmux.schema.json\n"
+
 var version = "dev"
+
+type initJSONOutput struct {
+	Stack          string           `json:"stack,omitempty"`
+	Written        bool             `json:"written"`
+	ConfigPath     string           `json:"config_path"`
+	YAML           string           `json:"yaml"`
+	AlpinePackages []string         `json:"alpine_packages,omitempty"`
+	PipPackages    []string         `json:"pip_packages,omitempty"`
+	Warnings       []detect.Warning `json:"warnings,omitempty"`
+	NextSteps      []string         `json:"next_steps,omitempty"`
+}
+
+type doctorToolStatus struct {
+	Name  string `json:"name"`
+	OK    bool   `json:"ok"`
+	Path  string `json:"path,omitempty"`
+	Error string `json:"error,omitempty"`
+}
+
+type doctorTemplateStatus struct {
+	Name   string `json:"name"`
+	OK     bool   `json:"ok"`
+	Path   string `json:"path,omitempty"`
+	Status string `json:"status"`
+	Error  string `json:"error,omitempty"`
+}
+
+type doctorJSONOutput struct {
+	OK       bool                 `json:"ok"`
+	Tools    []doctorToolStatus   `json:"tools"`
+	Template doctorTemplateStatus `json:"template"`
+}
 
 func main() {
 	if err := run(os.Args[1:]); err != nil {
@@ -38,7 +74,7 @@ func run(args []string) error {
 	case "build":
 		return runBuild(args[1:])
 	case "doctor":
-		return runDoctor()
+		return runDoctor(args[1:])
 	default:
 		return fmt.Errorf("unknown command %q (expected init, build, doctor, or version)", args[0])
 	}
@@ -49,13 +85,16 @@ func runInit(args []string) error {
 	nameFlag := fs.String("name", "", "app launcher name (default: directory name)")
 	idFlag := fs.String("id", "", "Android package ID (default: io.packmux.<dir>)")
 	entryFlag := fs.String("entry", "", "path to arm64-v8a ELF binary (default: ./<dir>-arm64)")
+	auto := fs.Bool("auto", false, "detect project stack and generate packmux.yaml")
+	dryRun := fs.Bool("dry-run", false, "print generated config without writing packmux.yaml")
 	force := fs.Bool("force", false, "overwrite existing packmux.yaml")
+	jsonOut := fs.Bool("json", false, "output result as JSON")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 
 	outPath := "packmux.yaml"
-	if !*force {
+	if !*dryRun && !*force {
 		if _, err := os.Stat(outPath); err == nil {
 			return errors.New("packmux.yaml already exists (pass --force to overwrite)")
 		} else if !errors.Is(err, os.ErrNotExist) {
@@ -67,55 +106,136 @@ func runInit(args []string) error {
 	if err != nil {
 		return fmt.Errorf("get working directory: %w", err)
 	}
-	dirName := strings.TrimSpace(filepath.Base(cwd))
-	if dirName == "" || dirName == "." || dirName == string(filepath.Separator) {
-		dirName = "app"
-	}
-	slug := sanitizeSlug(dirName)
 
-	name := strings.TrimSpace(*nameFlag)
-	if name == "" {
-		name = dirName
-	}
-	id := strings.TrimSpace(*idFlag)
-	if id == "" {
-		id = "io.packmux." + slug
-	}
-	entry := strings.TrimSpace(*entryFlag)
-	if entry == "" {
-		entry = "./" + slug + "-arm64"
+	var cfg config.Config
+	var det *detect.Result
+	if *auto {
+		det, err = detect.Detect(cwd)
+		if err != nil {
+			return err
+		}
+		cfg = det.Config
+		if v := strings.TrimSpace(*nameFlag); v != "" {
+			cfg.App.Name = v
+		}
+		if v := strings.TrimSpace(*idFlag); v != "" {
+			cfg.App.ID = v
+		}
+		if v := strings.TrimSpace(*entryFlag); v != "" {
+			if cfg.Runtime.Mode == "alpine" {
+				return errors.New("--entry cannot be used with detected alpine mode")
+			}
+			cfg.Runtime.Entry = v
+		}
+	} else {
+		dirName := strings.TrimSpace(filepath.Base(cwd))
+		if dirName == "" || dirName == "." || dirName == string(filepath.Separator) {
+			dirName = "app"
+		}
+		slug := detect.SanitizeSlug(dirName)
+
+		name := strings.TrimSpace(*nameFlag)
+		if name == "" {
+			name = dirName
+		}
+		id := strings.TrimSpace(*idFlag)
+		if id == "" {
+			id = "io.packmux." + slug
+		}
+		entry := strings.TrimSpace(*entryFlag)
+		if entry == "" {
+			entry = "./" + slug + "-arm64"
+		}
+
+		cfg = config.Config{
+			App: config.AppConfig{
+				Name:    name,
+				ID:      id,
+				Version: "0.1.0",
+			},
+			Runtime: config.RuntimeConfig{
+				Mode:  "bundled",
+				Arch:  "arm64-v8a",
+				Entry: entry,
+				Args:  []string{},
+				Env:   map[string]string{"TERM": "xterm-256color"},
+			},
+			UI: config.UIConfig{
+				Bg:     "#1C1B1A",
+				Fg:     "#ECE6DC",
+				Accent: "#D89A7A",
+				Keys:   []string{"UP", "DOWN", "LEFT", "RIGHT", "ENTER", "ESC", "TAB", "CTRL+C"},
+			},
+		}
 	}
 
-	cfg := config.Config{
-		App: config.AppConfig{
-			Name:    name,
-			ID:      id,
-			Version: "0.1.0",
-		},
-		Runtime: config.RuntimeConfig{
-			Mode:  "bundled",
-			Arch:  "arm64-v8a",
-			Entry: entry,
-			Args:  []string{},
-			Env:   map[string]string{"TERM": "xterm-256color"},
-		},
-		UI: config.UIConfig{
-			Bg:     "#1C1B1A",
-			Fg:     "#ECE6DC",
-			Accent: "#D89A7A",
-			Keys:   []string{"UP", "DOWN", "LEFT", "RIGHT", "ENTER", "ESC", "TAB", "CTRL+C"},
-		},
-	}
-
-	data, err := yaml.Marshal(&cfg)
+	rawYAML, err := yaml.Marshal(&cfg)
 	if err != nil {
 		return fmt.Errorf("marshal %s: %w", outPath, err)
 	}
-	if err := os.WriteFile(outPath, data, 0o644); err != nil {
-		return fmt.Errorf("write %s: %w", outPath, err)
+	fullYAML := schemaHeader + string(rawYAML)
+
+	// Strictly round-trip parse generated YAML so unknown fields are never emitted.
+	var checkCfg config.Config
+	dec := yaml.NewDecoder(strings.NewReader(fullYAML))
+	dec.KnownFields(true)
+	if err := dec.Decode(&checkCfg); err != nil {
+		return fmt.Errorf("generated config failed YAML validation: %w", err)
 	}
 
-	fmt.Printf("created %s (%s)\n", outPath, id)
+	written := false
+	if !*dryRun {
+		if err := os.WriteFile(outPath, []byte(fullYAML), 0o644); err != nil {
+			return fmt.Errorf("write %s: %w", outPath, err)
+		}
+		written = true
+		// Run full config.Load validation when all required files already exist on disk.
+		if cfg.Runtime.Mode == "alpine" || fileExists(cfg.Runtime.Entry) {
+			if _, err := config.Load(outPath); err != nil {
+				return fmt.Errorf("generated %s failed validation: %w", outPath, err)
+			}
+		}
+	}
+
+	if *jsonOut {
+		payload := initJSONOutput{
+			Written:    written,
+			ConfigPath: outPath,
+			YAML:       fullYAML,
+		}
+		if det != nil {
+			payload.Stack = det.Stack
+			payload.AlpinePackages = det.AlpinePackages
+			payload.PipPackages = det.PipPackages
+			payload.Warnings = det.Warnings
+			payload.NextSteps = det.NextSteps
+		}
+		return printJSON(payload)
+	}
+
+	if det != nil {
+		fmt.Printf("detected: %s (mode: %s)\n", det.Stack, cfg.Runtime.Mode)
+		if len(det.AlpinePackages) > 0 {
+			fmt.Printf("alpine packages: %s\n", strings.Join(det.AlpinePackages, " "))
+		}
+		if len(det.PipPackages) > 0 {
+			fmt.Printf("pip fallback: %s\n", strings.Join(det.PipPackages, " "))
+		}
+		for _, w := range det.Warnings {
+			fmt.Printf("warn %s:%d [%s] %s\n", w.File, w.Line, w.Rule, w.Message)
+		}
+	}
+	if written {
+		fmt.Printf("created %s (%s)\n", outPath, cfg.App.ID)
+	} else {
+		fmt.Print(fullYAML)
+	}
+	if det != nil && len(det.NextSteps) > 0 {
+		fmt.Println("next steps:")
+		for _, step := range det.NextSteps {
+			fmt.Printf("  %s\n", step)
+		}
+	}
 	return nil
 }
 
@@ -170,7 +290,13 @@ func runBuild(args []string) error {
 	return nil
 }
 
-func runDoctor() error {
+func runDoctor(args []string) error {
+	fs := flag.NewFlagSet("doctor", flag.ContinueOnError)
+	jsonOut := fs.Bool("json", false, "output result as JSON")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+
 	checks := []struct {
 		name   string
 		lookup func() (string, error)
@@ -181,18 +307,52 @@ func runDoctor() error {
 		{"apksigner", func() (string, error) { return signer.FindBuildTool("apksigner") }},
 	}
 
+	tools := make([]doctorToolStatus, 0, len(checks))
 	missing := 0
 	for _, c := range checks {
 		p, err := c.lookup()
 		if err != nil {
-			fmt.Printf("[missing] %-10s %v\n", c.name, err)
+			tools = append(tools, doctorToolStatus{Name: c.name, OK: false, Error: err.Error()})
 			missing++
 			continue
 		}
-		fmt.Printf("[ok]      %-10s %s\n", c.name, p)
+		tools = append(tools, doctorToolStatus{Name: c.name, OK: true, Path: p})
 	}
+	tplStatus := checkTemplateStatus()
 
-	printTemplateStatus()
+	if *jsonOut {
+		if err := printJSON(doctorJSONOutput{
+			OK:       missing == 0,
+			Tools:    tools,
+			Template: tplStatus,
+		}); err != nil {
+			return err
+		}
+	} else {
+		for _, t := range tools {
+			if !t.OK {
+				fmt.Printf("[missing] %-10s %s\n", t.Name, t.Error)
+				continue
+			}
+			fmt.Printf("[ok]      %-10s %s\n", t.Name, t.Path)
+		}
+		switch tplStatus.Status {
+		case "env":
+			fmt.Printf("[ok]      %-10s %s (PACKMUX_TEMPLATE)\n", tplStatus.Name, tplStatus.Path)
+		case "local":
+			fmt.Printf("[ok]      %-10s %s (local)\n", tplStatus.Name, tplStatus.Path)
+		case "cached":
+			fmt.Printf("[ok]      %-10s %s (cached)\n", tplStatus.Name, tplStatus.Path)
+		case "missing":
+			fmt.Printf("[missing] %-10s %s\n", tplStatus.Name, tplStatus.Error)
+		default:
+			if tplStatus.Error != "" {
+				fmt.Printf("[info]    %-10s %s\n", tplStatus.Name, tplStatus.Error)
+			} else {
+				fmt.Printf("[info]    %-10s not cached (%s; auto-downloads on build)\n", tplStatus.Name, tplStatus.Path)
+			}
+		}
+	}
 
 	if missing > 0 {
 		return fmt.Errorf("%d required tool(s) missing", missing)
@@ -200,52 +360,42 @@ func runDoctor() error {
 	return nil
 }
 
-func printTemplateStatus() {
+func checkTemplateStatus() doctorTemplateStatus {
 	if envPath := os.Getenv("PACKMUX_TEMPLATE"); envPath != "" {
-		if info, err := os.Stat(envPath); err == nil && !info.IsDir() {
-			fmt.Printf("[ok]      %-10s %s (PACKMUX_TEMPLATE)\n", "template", envPath)
-		} else {
-			fmt.Printf("[missing] %-10s PACKMUX_TEMPLATE invalid: %s\n", "template", envPath)
+		if fileExists(envPath) {
+			return doctorTemplateStatus{Name: "template", OK: true, Path: envPath, Status: "env"}
 		}
-		return
+		return doctorTemplateStatus{
+			Name:   "template",
+			OK:     false,
+			Path:   envPath,
+			Status: "missing",
+			Error:  "PACKMUX_TEMPLATE invalid: " + envPath,
+		}
 	}
 	if local := template.FindLocal(); local != "" {
-		fmt.Printf("[ok]      %-10s %s (local)\n", "template", local)
-		return
+		return doctorTemplateStatus{Name: "template", OK: true, Path: local, Status: "local"}
 	}
 	cachePath, err := template.CachePath(version)
 	if err != nil {
-		fmt.Printf("[info]    %-10s %v\n", "template", err)
-		return
+		return doctorTemplateStatus{Name: "template", OK: false, Status: "error", Error: err.Error()}
 	}
-	if info, err := os.Stat(cachePath); err == nil && !info.IsDir() {
-		fmt.Printf("[ok]      %-10s %s (cached)\n", "template", cachePath)
-		return
+	if fileExists(cachePath) {
+		return doctorTemplateStatus{Name: "template", OK: true, Path: cachePath, Status: "cached"}
 	}
-	fmt.Printf("[info]    %-10s not cached (%s; auto-downloads on build)\n", "template", cachePath)
+	return doctorTemplateStatus{Name: "template", OK: false, Path: cachePath, Status: "not_cached"}
 }
 
-func sanitizeSlug(raw string) string {
-	var b strings.Builder
-	prevUnderscore := false
-	for _, r := range strings.ToLower(raw) {
-		switch {
-		case r >= 'a' && r <= 'z', r >= '0' && r <= '9':
-			b.WriteRune(r)
-			prevUnderscore = false
-		default:
-			if b.Len() > 0 && !prevUnderscore {
-				b.WriteByte('_')
-				prevUnderscore = true
-			}
-		}
+func printJSON(v any) error {
+	data, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		return err
 	}
-	slug := strings.Trim(b.String(), "_")
-	if slug == "" {
-		return "app"
-	}
-	if slug[0] >= '0' && slug[0] <= '9' {
-		return "app_" + slug
-	}
-	return slug
+	fmt.Println(string(data))
+	return nil
+}
+
+func fileExists(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && !info.IsDir()
 }
