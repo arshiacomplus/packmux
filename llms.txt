@@ -1,4 +1,4 @@
-# packmux (v0.5.0)
+# packmux (v0.5.1)
 
 > Package an `arm64-v8a` CLI/TUI binary—or an Alpine/Python app—into a standalone Android APK backed by Termux's `terminal-view`, without Gradle at pack time.
 
@@ -29,13 +29,13 @@ Without overrides, `packmux` checks local repo builds, then `<os.UserCacheDir()>
 ## Runtime Modes
 
 - `mode: bundled` (default): `targetSdk 33`, no extra permissions, requires `runtime.entry` (64-bit little-endian ELF, `EM_AARCH64`), forbids `runtime.alpine`. Copies entry to `lib/arm64-v8a/libpackmux_entry.so` and runs directly. Optional `runtime.libs` must be named `lib*.so` and must not collide with `libpackmux_entry.so`, `libtermux.so`, or (in alpine mode) the 4 proot libs.
-- `mode: alpine`: `targetSdk 28`, adds `android.permission.INTERNET`, requires `runtime.alpine.cmd`, forbids `runtime.entry`. Injects patched `proot` runtime (`libproot.so`, `libproot_loader.so`, `libtalloc.so`, `libandroid-shmem.so`). On first boot, downloads/verifies Alpine 3.21.10 `aarch64` minirootfs into `$HOME/rootfs`, runs `apk add --no-cache` for `alpine.packages` and `alpine.setup` once, binds `$HOME:/app`, unsets Android `LD_LIBRARY_PATH` inside the musl guest, and runs `exec <cmd...>`.
+- `mode: alpine`: `targetSdk 28`, adds `android.permission.INTERNET`, requires `runtime.alpine.cmd`, forbids `runtime.entry`. Injects patched `proot` runtime (`libproot.so`, `libproot_loader.so`, `libtalloc.so`, `libandroid-shmem.so`). On first boot, downloads/verifies Alpine 3.21.10 `aarch64` minirootfs into `$HOME/rootfs`, runs `apk update` / `apk add --no-cache` for `alpine.packages` and `alpine.setup` with retry, binds `$HOME:/app`, sets `TMPDIR=/tmp`, unsets Android `LD_LIBRARY_PATH` inside the musl guest, and runs `exec <cmd...>`. `/.packmux_ready` stores a SHA-256 digest of `mirror + packages + setup` so in-place APK upgrades automatically re-apply changes.
 
 ## `packmux.yaml` Fields
 
 Top-level keys (`additionalProperties` rejected by `packmux`):
-- `app`: `name` (req), `id` (req, reverse-DNS), `version` (req), `icon` (opt PNG)
-- `runtime`: `mode` (`bundled` | `alpine`), `arch` (`arm64-v8a`), `entry`, `args`, `env`, `files` (`src`, opt `dest`), `libs` (`lib*.so`), `alpine` (`mirror`, `rootfs_url`, `rootfs_sha256`, `packages`, `setup`, `cmd`)
+- `app`: `name` (req), `id` (req, reverse-DNS), `version` (req), `version_code` (opt int `>= 1`; auto-derived from semver `app.version` if omitted), `icon` (opt PNG)
+- `runtime`: `mode` (`bundled` | `alpine`), `arch` (`arm64-v8a`), `entry`, `args`, `env`, `network` (opt bool; default `false` bundled, `true` alpine), `files` (`src`, opt `dest`), `libs` (`lib*.so`), `alpine` (`mirror`, `rootfs_url`, `rootfs_sha256`, `packages`, `setup`, `cmd`)
 - `ui`: `bg` (`#1C1B1A`), `fg` (`#ECE6DC`), `accent` (`#D89A7A`), `keys` (subset of `UP`, `DOWN`, `LEFT`, `RIGHT`, `ENTER`, `ESC`, `TAB`, `CTRL+C`)
 
 Relative paths (`entry`, `files[].src`, `libs[]`, `icon`) resolve relative to `packmux.yaml`. Symlinks inside `runtime.files` directories are rejected. `dest` must be a clean relative path with no leading `/` or `..`.
@@ -49,7 +49,7 @@ Relative paths (`entry`, `files[].src`, `libs[]`, `icon`) resolve relative to `p
 
 ## Links
 
-- Reusable GitHub Action: `action.yml` (`arshiacomplus/packmux@v0.5.0`, output `apk-path`)
+- Reusable GitHub Action: `action.yml` (`arshiacomplus/packmux@v0.5.1`, output `apk-path`)
 - JSON Schema: `schema/packmux.schema.json`
 - Agent Skill: `skills/packmux/SKILL.md`
 - Examples: `examples/hello-tui/`, `examples/sysdash/`, `examples/py-tui/`

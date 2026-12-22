@@ -59,6 +59,7 @@ app:
   name: SysDash
   id: io.packmux.sysdash
   version: 0.2.0
+  version_code: 200        # optional int >= 1; auto-derived from semver app.version if omitted
   icon: ./icon.png         # optional; copied to mipmap-xxhdpi/ic_launcher.png
 
 runtime:
@@ -66,6 +67,7 @@ runtime:
   arch: arm64-v8a
   entry: ./sysdash-arm64   # ELF64 little-endian (EM_AARCH64)
   args: []                 # optional
+  network: false           # optional; true grants INTERNET (defaults: false bundled, true alpine)
   env:                     # HOME, TMPDIR, and LD_LIBRARY_PATH are set at runtime
     TERM: xterm-256color
   files:                   # optional; extracted into $HOME when bundle_hash changes
@@ -96,6 +98,8 @@ runtime:
     cmd: [python3, /app/main.py]
 ```
 
+In `alpine` mode, `/.packmux_ready` stores a SHA-256 digest of `mirror + packages + setup`, so in-place APK upgrades automatically re-run `apk` and `setup` when those fields change.
+
 Relative paths (`entry`, `files[].src`, `libs[]`, `icon`) are resolved relative to the directory containing `packmux.yaml`.
 
 ## Release Signing
@@ -111,7 +115,7 @@ packmux keygen --out packmux-release.keystore --alias packmux --print-ci
 ## GitHub Actions
 
 ```yaml
-- uses: arshiacomplus/packmux@v0.5.0
+- uses: arshiacomplus/packmux@v0.5.1
   id: pack
   env:
     PACKMUX_KEYSTORE_B64: ${{ secrets.PACKMUX_KEYSTORE_B64 }}
