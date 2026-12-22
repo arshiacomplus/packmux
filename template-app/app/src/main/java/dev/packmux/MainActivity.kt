@@ -28,9 +28,10 @@ class MainActivity : Activity() {
 
         // Apply palette before attachSession so the emulator initializes with the configured colors.
         applyTerminalPalette(config.ui)
-        extractBundleIfNeeded(this, config.bundleHash)
 
-        if (config.mode == "alpine" && !isAlpineReady(this)) {
+        val needsBundle = !isBundleReady(this, config.bundleHash)
+        val needsAlpine = config.mode == "alpine" && !isAlpineReady(this)
+        if (needsBundle || needsAlpine) {
             val statusView = TextView(this).apply {
                 setBackgroundColor(config.ui.bg)
                 setTextColor(config.ui.fg)
@@ -43,14 +44,17 @@ class MainActivity : Activity() {
                     resources.displayMetrics,
                 ).toInt()
                 setPadding(pad, pad, pad, pad)
-                text = "Preparing Alpine runtime..."
+                text = if (needsAlpine) "Preparing Alpine runtime..." else "Preparing app bundle..."
             }
             setContentView(statusView)
 
             Thread {
                 try {
-                    bootstrapAlpine(this, requireNotNull(config.alpine)) { msg ->
-                        runOnUiThread { statusView.text = msg }
+                    extractBundleIfNeeded(this, config.bundleHash)
+                    if (needsAlpine) {
+                        bootstrapAlpine(this, requireNotNull(config.alpine)) { msg ->
+                            runOnUiThread { statusView.text = msg }
+                        }
                     }
                     runOnUiThread {
                         if (!isFinishing && !isDestroyed) {

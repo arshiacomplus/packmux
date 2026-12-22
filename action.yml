@@ -100,7 +100,7 @@ runs:
         if [ -n "$PACKMUX_OUTPUT" ]; then
           APK_REL="$PACKMUX_OUTPUT"
         else
-          APK_REL="$(printf '%s\n' "$OUT" | sed -n 's/^built \([^ ]*\) (.*/\1/p' | tail -n 1)"
+          APK_REL="$(printf '%s\n' "$OUT" | sed -n 's/^built \(.*\) ([^)]*)$/\1/p' | tail -n 1)"
         fi
         if [ -z "$APK_REL" ] || [ ! -f "$APK_REL" ]; then
           echo "error: could not determine built APK path" >&2

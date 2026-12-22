@@ -29,6 +29,11 @@
           "pattern": "\\S",
           "description": "Android versionName."
         },
+        "version_code": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Optional Android versionCode (derived from semver app.version if omitted)."
+        },
         "icon": {
           "type": "string",
           "description": "Optional PNG path (relative to packmux.yaml) copied to res/mipmap-xxhdpi/ic_launcher.png."
@@ -73,6 +78,10 @@
             "TERM": "xterm-256color"
           },
           "description": "Extra environment variables. HOME, TMPDIR, and LD_LIBRARY_PATH are set at runtime."
+        },
+        "network": {
+          "type": "boolean",
+          "description": "Inject android.permission.INTERNET (defaults to false for bundled, true for alpine)."
         },
         "files": {
           "type": "array",

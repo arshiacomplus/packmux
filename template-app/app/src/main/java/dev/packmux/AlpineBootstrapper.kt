@@ -18,10 +18,12 @@ private const val MAX_ATTEMPTS = 3
 private const val MAX_REDIRECTS = 5
 private const val TAR_BLOCK = 512
 
+private val bootstrapLock = Any()
+
 fun isAlpineReady(context: Context): Boolean =
     File(File(context.filesDir, ROOTFS_DIR), EXTRACTED_MARKER).isFile
 
-fun bootstrapAlpine(context: Context, alpine: AlpineConfig, onStatus: (String) -> Unit) {
+fun bootstrapAlpine(context: Context, alpine: AlpineConfig, onStatus: (String) -> Unit) = synchronized(bootstrapLock) {
     val home = context.filesDir
     val rootfs = File(home, ROOTFS_DIR)
     val tmpDir = File(home, "tmp")
@@ -79,7 +81,7 @@ fun bootstrapAlpine(context: Context, alpine: AlpineConfig, onStatus: (String) -
     File(etcDir, "apk").apply { mkdirs() }
         .let { File(it, "repositories").writeText("$mirror/$ALPINE_BRANCH/main\n$mirror/$ALPINE_BRANCH/community\n") }
 
-    // Write extraction marker now; /.packmux_ready is only written after apk + setup succeed.
+    // Write extraction marker now; /.packmux_ready stores the setup digest after apk + setup succeed.
     val tmpMarker = File(rootfs, "$EXTRACTED_MARKER.tmp")
     tmpMarker.writeText("ok\n")
     if (!tmpMarker.renameTo(marker)) {

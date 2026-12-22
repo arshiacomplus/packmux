@@ -135,12 +135,29 @@ func TestPatchAlpineManifestAndApktoolYML(t *testing.T) {
 		t.Fatal(err)
 	}
 	gotBundled, _ := os.ReadFile(ymlPath)
-	if !strings.Contains(string(gotBundled), "targetSdkVersion: 33") {
-		t.Fatalf("expected bundled mode to keep targetSdkVersion 33, got:\n%s", gotBundled)
+	if !strings.Contains(string(gotBundled), "targetSdkVersion: 33") || !strings.Contains(string(gotBundled), "versionCode: 200") {
+		t.Fatalf("expected bundled targetSdkVersion 33 and versionCode 200, got:\n%s", gotBundled)
+	}
+
+	netTrue := true
+	bundledNetCfg := &config.Config{
+		App:     config.AppConfig{Name: "BundledNet", ID: "io.packmux.net", Version: "1.0.0", VersionCode: 7},
+		Runtime: config.RuntimeConfig{Mode: "bundled", Network: &netTrue},
+	}
+	netManifest := filepath.Join(dir, "NetManifest.xml")
+	if err := os.WriteFile(netManifest, []byte(manifest), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := patchManifest(netManifest, bundledNetCfg); err != nil {
+		t.Fatal(err)
+	}
+	gotNetManifest, _ := os.ReadFile(netManifest)
+	if !strings.Contains(string(gotNetManifest), internetPermission) {
+		t.Fatalf("expected INTERNET permission when runtime.network=true, got:\n%s", gotNetManifest)
 	}
 
 	alpineCfg := &config.Config{
-		App:     config.AppConfig{Name: "Py TUI", ID: "io.packmux.pytui", Version: "0.3.0"},
+		App:     config.AppConfig{Name: "Py TUI", ID: "io.packmux.pytui", Version: "0.3.0", VersionCode: 305},
 		Runtime: config.RuntimeConfig{Mode: "alpine"},
 	}
 	if err := patchManifest(manifestPath, alpineCfg); err != nil {
@@ -155,7 +172,44 @@ func TestPatchAlpineManifestAndApktoolYML(t *testing.T) {
 		t.Fatalf("expected INTERNET permission in alpine manifest, got:\n%s", gotManifest)
 	}
 	gotAlpine, _ := os.ReadFile(ymlPath)
-	if !strings.Contains(string(gotAlpine), "targetSdkVersion: '28'") {
-		t.Fatalf("expected targetSdkVersion '28' in alpine apktool.yml, got:\n%s", gotAlpine)
+	if !strings.Contains(string(gotAlpine), "targetSdkVersion: '28'") || !strings.Contains(string(gotAlpine), "versionCode: 305") {
+		t.Fatalf("expected targetSdkVersion '28' and versionCode 305 in alpine apktool.yml, got:\n%s", gotAlpine)
+	}
+}
+
+func TestCopyDirSkipsJunk(t *testing.T) {
+	src := t.TempDir()
+	dst := filepath.Join(t.TempDir(), "bundle")
+
+	mustWrite := func(rel string) {
+		p := filepath.Join(src, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mustWrite("app.py")
+	mustWrite("sub/mod.py")
+	mustWrite("sub/__pycache__/mod.cpython-312.pyc")
+	mustWrite("sub/.git/config")
+	mustWrite(".venv/bin/python")
+	mustWrite("venv/lib/x.py")
+	mustWrite("sub/.DS_Store")
+	mustWrite("loose.pyc")
+
+	if err := copyDir(src, dst); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"app.py", "sub/mod.py"} {
+		if _, err := os.Stat(filepath.Join(dst, want)); err != nil {
+			t.Fatalf("expected %s to be copied: %v", want, err)
+		}
+	}
+	for _, unwanted := range []string{"sub/__pycache__", "sub/.git", ".venv", "venv", "sub/.DS_Store", "loose.pyc"} {
+		if _, err := os.Stat(filepath.Join(dst, unwanted)); !os.IsNotExist(err) {
+			t.Fatalf("expected %s to be skipped", unwanted)
+		}
 	}
 }

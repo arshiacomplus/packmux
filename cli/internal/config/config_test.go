@@ -226,3 +226,45 @@ func TestAlpineConfigValidation(t *testing.T) {
 		}
 	})
 }
+
+func TestVersionCodeAndNetwork(t *testing.T) {
+	dir := t.TempDir()
+	entry := filepath.Join(dir, "app-arm64")
+	writeFakeELF(t, entry, 2, elfMachineARM)
+
+	p := filepath.Join(dir, "packmux.yaml")
+	if err := os.WriteFile(p, []byte("app:\n  name: App\n  id: io.packmux.app\n  version: v1.2.3-beta\nruntime:\n  entry: ./app-arm64\n  network: true\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(p)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got := cfg.App.EffectiveVersionCode(); got != 10203 {
+		t.Fatalf("EffectiveVersionCode() = %d, want 10203", got)
+	}
+	if !cfg.Runtime.NeedsInternet() {
+		t.Fatal("expected NeedsInternet() true when runtime.network is true")
+	}
+
+	if err := os.WriteFile(p, []byte("app:\n  name: App\n  id: io.packmux.app\n  version: rolling\n  version_code: 42\nruntime:\n  entry: ./app-arm64\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err = Load(p)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got := cfg.App.EffectiveVersionCode(); got != 42 {
+		t.Fatalf("EffectiveVersionCode() = %d, want 42", got)
+	}
+	if cfg.Runtime.NeedsInternet() {
+		t.Fatal("expected NeedsInternet() false by default in bundled mode")
+	}
+
+	if err := os.WriteFile(p, []byte("app:\n  name: App\n  id: io.packmux.app\n  version: 0.1.0\n  version_code: -1\nruntime:\n  entry: ./app-arm64\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(p); err == nil {
+		t.Fatal("expected error for negative version_code")
+	}
+}

@@ -254,3 +254,22 @@ func TestDownloadAndExtractProotMismatch(t *testing.T) {
 		t.Fatalf("expected empty parent dir after mismatch, found %v", entries)
 	}
 }
+
+func TestProotCacheDirVersioned(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	p1, err := ProotCacheDir("arm64-v8a", "v0.5.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p2, err := ProotCacheDir("arm64-v8a", "v0.5.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pDev, err := ProotCacheDir("arm64-v8a", "dev")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p1 == p2 || !strings.Contains(p1, "v0.5.0") || !strings.Contains(pDev, "latest") {
+		t.Fatalf("unexpected proot cache dirs: v0.5.0=%q v0.5.1=%q dev=%q", p1, p2, pDev)
+	}
+}

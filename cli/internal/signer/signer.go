@@ -74,12 +74,16 @@ func AlignAndSign(unsignedAPK, outputAPK string, opts Options) error {
 		return fmt.Errorf("create output dir: %w", err)
 	}
 
-	err = runCmd(
+	err = runCmdEnv(
+		[]string{
+			"PACKMUX_INTERNAL_KS_PASS=" + ks.Pass,
+			"PACKMUX_INTERNAL_KEY_PASS=" + ks.KeyPass,
+		},
 		apksigner, "sign",
 		"--ks", ks.Path,
-		"--ks-pass", "pass:"+ks.Pass,
+		"--ks-pass", "env:PACKMUX_INTERNAL_KS_PASS",
 		"--ks-key-alias", ks.Alias,
-		"--key-pass", "pass:"+ks.KeyPass,
+		"--key-pass", "env:PACKMUX_INTERNAL_KEY_PASS",
 		"--out", outputAPK,
 		alignedAPK,
 	)
@@ -182,6 +186,10 @@ func ResolveKeystore(opts Options) (*ResolvedKeystore, error) {
 		}, nil
 	}
 
+	if ksPass != "" || ksAlias != "" || keyPass != "" {
+		return nil, errors.New("signing parameters (--ks-pass/--ks-key-pass/--ks-alias or PACKMUX_KEY* env vars) set without a keystore (provide --keystore, PACKMUX_KEYSTORE, or PACKMUX_KEYSTORE_B64)")
+	}
+
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return nil, fmt.Errorf("resolve home directory: %w", err)
@@ -227,13 +235,14 @@ func GenerateKeystore(path, alias, pass, dname string, force bool) error {
 	if force {
 		_ = os.Remove(path)
 	}
-	err = runCmd(
+	err = runCmdEnv(
+		[]string{"PACKMUX_INTERNAL_KS_PASS=" + pass},
 		keytool, "-genkeypair",
 		"-storetype", "PKCS12",
 		"-keystore", path,
-		"-storepass", pass,
+		"-storepass:env", "PACKMUX_INTERNAL_KS_PASS",
 		"-alias", alias,
-		"-keypass", pass,
+		"-keypass:env", "PACKMUX_INTERNAL_KS_PASS",
 		"-keyalg", "RSA",
 		"-keysize", "2048",
 		"-validity", "10000",
@@ -328,7 +337,14 @@ func compareVersion(a, b string) int {
 }
 
 func runCmd(name string, args ...string) error {
+	return runCmdEnv(nil, name, args...)
+}
+
+func runCmdEnv(extraEnv []string, name string, args ...string) error {
 	cmd := exec.Command(name, args...)
+	if len(extraEnv) > 0 {
+		cmd.Env = append(os.Environ(), extraEnv...)
+	}
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		msg := strings.TrimSpace(string(out))

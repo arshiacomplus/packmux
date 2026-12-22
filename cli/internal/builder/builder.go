@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/arshiacomplus/packmux/internal/config"
@@ -33,9 +34,13 @@ var (
 		"libpackmux_entry.so": true,
 		"libtermux.so":        true,
 	}
+	skipCopyDirNames = map[string]bool{
+		".git": true, "__pycache__": true, ".venv": true, "venv": true,
+	}
 	appTagRe        = regexp.MustCompile(`<application\b[^>]*>`)
 	labelAttrRe     = regexp.MustCompile(`\bandroid:label="[^"]*"`)
 	iconAttrRe      = regexp.MustCompile(`\bandroid:icon="[^"]*"`)
+	versionCodeRe   = regexp.MustCompile(`(?m)^(\s*versionCode:\s*).*$`)
 	versionNameRe   = regexp.MustCompile(`(?m)^(\s*versionName:\s*).*$`)
 	targetSDKRe     = regexp.MustCompile(`(?m)^(\s*targetSdkVersion:\s*).*$`)
 	renamePkgLineRe = regexp.MustCompile(`(?m)^(\s*renameManifestPackage:\s*).*$`)
@@ -164,17 +169,28 @@ func copyDir(src, dst string) error {
 		if err != nil {
 			return err
 		}
+		name := d.Name()
+		if d.IsDir() {
+			if skipCopyDirNames[name] {
+				return filepath.SkipDir
+			}
+			rel, err := filepath.Rel(src, p)
+			if err != nil {
+				return err
+			}
+			return os.MkdirAll(filepath.Join(dst, rel), 0o755)
+		}
+		if name == ".DS_Store" || strings.EqualFold(filepath.Ext(name), ".pyc") {
+			return nil
+		}
+		if d.Type()&os.ModeSymlink != 0 {
+			return fmt.Errorf("symlinks are not supported in runtime.files: %s", p)
+		}
 		rel, err := filepath.Rel(src, p)
 		if err != nil {
 			return err
 		}
 		target := filepath.Join(dst, rel)
-		if d.IsDir() {
-			return os.MkdirAll(target, 0o755)
-		}
-		if d.Type()&os.ModeSymlink != 0 {
-			return fmt.Errorf("symlinks are not supported in runtime.files: %s", p)
-		}
 		info, err := d.Info()
 		if err != nil {
 			return err
@@ -308,7 +324,7 @@ func patchManifest(path string, cfg *config.Config) error {
 	}
 
 	permPrefix := ""
-	if cfg.Runtime.Mode == "alpine" && !strings.Contains(content, internetPermission) {
+	if cfg.Runtime.NeedsInternet() && !strings.Contains(content, internetPermission) {
 		permPrefix = fmt.Sprintf("    <uses-permission android:name=\"%s\"/>\n", internetPermission)
 	}
 
@@ -329,6 +345,14 @@ func patchApktoolYML(path string, cfg *config.Config) error {
 	if !versionNameRe.MatchString(content) {
 		return errors.New("apktool.yml missing versionName field")
 	}
+	if !versionCodeRe.MatchString(content) {
+		return errors.New("apktool.yml missing versionCode field")
+	}
+	codeStr := strconv.Itoa(cfg.App.EffectiveVersionCode())
+	content = versionCodeRe.ReplaceAllStringFunc(content, func(line string) string {
+		idx := strings.Index(line, ":")
+		return line[:idx+1] + " " + codeStr
+	})
 	quotedVersion := fmt.Sprintf("%q", cfg.App.Version)
 	content = versionNameRe.ReplaceAllStringFunc(content, func(line string) string {
 		idx := strings.Index(line, ":")

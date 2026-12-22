@@ -8,13 +8,17 @@ import java.io.FileNotFoundException
 private const val BUNDLE_ASSET_ROOT = "bundle"
 private const val BUNDLE_HASH_FILE = ".packmux_bundle_hash"
 
+fun isBundleReady(context: Context, bundleHash: String): Boolean {
+    if (bundleHash.isEmpty()) return true
+    val marker = File(context.filesDir, BUNDLE_HASH_FILE)
+    return marker.isFile && marker.readText().trim() == bundleHash
+}
+
 fun extractBundleIfNeeded(context: Context, bundleHash: String) {
-    if (bundleHash.isEmpty()) return
+    if (isBundleReady(context, bundleHash)) return
 
     val home = context.filesDir
     val marker = File(home, BUNDLE_HASH_FILE)
-    if (marker.isFile && marker.readText().trim() == bundleHash) return
-
     val homePrefix = home.canonicalPath + File.separator
     extractAssetPath(context.assets, BUNDLE_ASSET_ROOT, "", home, homePrefix)
 

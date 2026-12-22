@@ -221,7 +221,7 @@ func TestDetectShell(t *testing.T) {
 	if res.Stack != "shell" || !slices.Equal(res.Config.Runtime.Alpine.Cmd, []string{"bash", "/app/run.sh"}) {
 		t.Fatalf("unexpected shell result: %+v", res)
 	}
-	for _, want := range []string{"bash", "curl", "jq"} {
+	for _, want := range []string{"bash", "ca-certificates", "curl", "jq"} {
 		if !slices.Contains(res.AlpinePackages, want) {
 			t.Errorf("missing %q in %v", want, res.AlpinePackages)
 		}

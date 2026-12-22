@@ -27,6 +27,7 @@ var (
 	tomlStringRe     = regexp.MustCompile(`"([^"]+)"|'([^']+)'`)
 	pingCmdRe        = regexp.MustCompile(`(?i)(?:^|[\s"'(\[])ping\s+-[a-z0-9]|["']ping\s+`)
 	pkgNameRe        = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+$`)
+	pipPkgRe         = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)
 	shellTools       = []string{"curl", "wget", "jq", "openssl", "git", "unzip"}
 	skipBundleNames  = map[string]bool{
 		".git": true, "__pycache__": true, ".venv": true, "venv": true,
@@ -233,6 +234,13 @@ func detectPython(dir string) (*Result, error) {
 	}
 
 	pipPkgs := sortedKeys(pipSet)
+	var validPip []string
+	for _, pkg := range pipPkgs {
+		if pipPkgRe.MatchString(pkg) {
+			validPip = append(validPip, pkg)
+		}
+	}
+	pipPkgs = validPip
 	var setup []string
 	if len(pipPkgs) > 0 {
 		apkSet["py3-pip"] = true
@@ -543,6 +551,9 @@ func detectShell(dir string) (*Result, error) {
 				apkSet[tool] = true
 			}
 		}
+	}
+	if apkSet["curl"] || apkSet["wget"] || apkSet["git"] {
+		apkSet["ca-certificates"] = true
 	}
 	alpinePkgs := sortedKeys(apkSet)
 

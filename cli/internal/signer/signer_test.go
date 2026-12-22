@@ -93,3 +93,31 @@ func TestRandomPassword(t *testing.T) {
 		t.Fatalf("unexpected passwords: %q, %q", p1, p2)
 	}
 }
+
+func TestResolveKeystoreRefusesParamsWithoutKeystore(t *testing.T) {
+	cases := []struct {
+		name string
+		opts Options
+		env  map[string]string
+	}{
+		{"flag ks-pass", Options{Pass: "secret"}, nil},
+		{"flag ks-alias", Options{Alias: "myalias"}, nil},
+		{"flag ks-key-pass", Options{KeyPass: "keysec"}, nil},
+		{"env PACKMUX_KEYSTORE_PASS", Options{}, map[string]string{"PACKMUX_KEYSTORE_PASS": "secret"}},
+		{"env PACKMUX_KEY_ALIAS", Options{}, map[string]string{"PACKMUX_KEY_ALIAS": "myalias"}},
+		{"env PACKMUX_KEY_PASS", Options{}, map[string]string{"PACKMUX_KEY_PASS": "keysec"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, k := range []string{"PACKMUX_KEYSTORE", "PACKMUX_KEYSTORE_B64", "PACKMUX_KEYSTORE_PASS", "PACKMUX_KEY_ALIAS", "PACKMUX_KEY_PASS"} {
+				t.Setenv(k, "")
+			}
+			for k, v := range tc.env {
+				t.Setenv(k, v)
+			}
+			if _, err := ResolveKeystore(tc.opts); err == nil {
+				t.Fatal("expected error when signing parameters are set without a keystore")
+			}
+		})
+	}
+}

@@ -55,12 +55,12 @@ func CachePath(version string) (string, error) {
 	return filepath.Join(cacheDir, "packmux", tagForVersion(version), assetName), nil
 }
 
-func ProotCacheDir(arch string) (string, error) {
+func ProotCacheDir(arch, version string) (string, error) {
 	cacheDir, err := os.UserCacheDir()
 	if err != nil {
 		return "", fmt.Errorf("resolve user cache dir: %w", err)
 	}
-	return filepath.Join(cacheDir, "packmux", "proot-"+arch), nil
+	return filepath.Join(cacheDir, "packmux", tagForVersion(version), "proot-"+arch), nil
 }
 
 func FindLocal() string {
@@ -123,7 +123,7 @@ func ResolveProot(arch, version string) (string, error) {
 		return envDir, nil
 	}
 
-	cacheDir, err := ProotCacheDir(arch)
+	cacheDir, err := ProotCacheDir(arch, version)
 	if err != nil {
 		return "", err
 	}

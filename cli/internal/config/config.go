@@ -10,6 +10,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -41,10 +42,38 @@ var (
 )
 
 type AppConfig struct {
-	Name    string `yaml:"name"`
-	ID      string `yaml:"id"`
-	Version string `yaml:"version"`
-	Icon    string `yaml:"icon"`
+	Name        string `yaml:"name"`
+	ID          string `yaml:"id"`
+	Version     string `yaml:"version"`
+	VersionCode int    `yaml:"version_code,omitempty"`
+	Icon        string `yaml:"icon"`
+}
+
+func (a AppConfig) EffectiveVersionCode() int {
+	if a.VersionCode > 0 {
+		return a.VersionCode
+	}
+	v := strings.TrimLeft(strings.TrimSpace(a.Version), "vV")
+	if idx := strings.IndexAny(v, "-+"); idx >= 0 {
+		v = v[:idx]
+	}
+	parts := strings.Split(v, ".")
+	if len(parts) == 0 || len(parts) > 3 {
+		return 1
+	}
+	var nums [3]int
+	for i, p := range parts {
+		n, err := strconv.Atoi(p)
+		if err != nil || n < 0 {
+			return 1
+		}
+		nums[i] = n
+	}
+	code := nums[0]*10000 + nums[1]*100 + nums[2]
+	if code <= 0 {
+		return 1
+	}
+	return code
 }
 
 type FileSpec struct {
@@ -62,14 +91,19 @@ type AlpineConfig struct {
 }
 
 type RuntimeConfig struct {
-	Mode   string            `yaml:"mode"`
-	Arch   string            `yaml:"arch"`
-	Entry  string            `yaml:"entry,omitempty"`
-	Args   []string          `yaml:"args"`
-	Env    map[string]string `yaml:"env"`
-	Files  []FileSpec        `yaml:"files,omitempty"`
-	Libs   []string          `yaml:"libs,omitempty"`
-	Alpine *AlpineConfig     `yaml:"alpine,omitempty"`
+	Mode    string            `yaml:"mode"`
+	Arch    string            `yaml:"arch"`
+	Entry   string            `yaml:"entry,omitempty"`
+	Args    []string          `yaml:"args"`
+	Env     map[string]string `yaml:"env"`
+	Network *bool             `yaml:"network,omitempty"`
+	Files   []FileSpec        `yaml:"files,omitempty"`
+	Libs    []string          `yaml:"libs,omitempty"`
+	Alpine  *AlpineConfig     `yaml:"alpine,omitempty"`
+}
+
+func (r RuntimeConfig) NeedsInternet() bool {
+	return r.Mode == "alpine" || (r.Network != nil && *r.Network)
 }
 
 type UIConfig struct {
@@ -173,6 +207,10 @@ func applyDefaults(cfg *Config) {
 			}
 		}
 	}
+	if cfg.Runtime.Network == nil {
+		needNet := cfg.Runtime.Mode == "alpine"
+		cfg.Runtime.Network = &needNet
+	}
 	if cfg.UI.Bg == "" {
 		cfg.UI.Bg = defaultBg
 	}
@@ -196,6 +234,9 @@ func validate(cfg *Config) error {
 	}
 	if strings.TrimSpace(cfg.App.Version) == "" {
 		return errors.New("config: app.version is required")
+	}
+	if cfg.App.VersionCode < 0 {
+		return errors.New("config: app.version_code must be >= 1")
 	}
 	if cfg.Runtime.Arch != "arm64-v8a" {
 		return fmt.Errorf("config: unsupported runtime.arch %q (only 'arm64-v8a' is supported)", cfg.Runtime.Arch)

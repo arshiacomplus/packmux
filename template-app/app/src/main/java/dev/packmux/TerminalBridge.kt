@@ -16,6 +16,7 @@ import com.termux.terminal.TextStyle
 import com.termux.view.TerminalView
 import com.termux.view.TerminalViewClient
 import java.io.File
+import java.security.MessageDigest
 
 private const val LOG_TAG = "packmux"
 private const val ENTRY_BINARY = "libpackmux_entry.so"
@@ -83,9 +84,13 @@ private fun createAlpineSession(
     envMap["PROOT_NO_SECCOMP"] = "1"
     val env = buildTerminalEnv(context, envMap)
 
+    val setupDigest = alpineSetupDigest(alpine)
+    val mirror = alpine.mirror.trimEnd('/').replace("'", "'\\''")
+
     // Unset Android LD_LIBRARY_PATH inside musl guest so bionic libs are never loaded by Alpine binaries.
     val script = buildString {
         append("unset LD_LIBRARY_PATH\n")
+        append("mkdir -p /tmp && export TMPDIR=/tmp\n")
         append("export HOME=/app PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\n")
         append("retry() {\n")
         append("  attempt=1\n")
@@ -103,7 +108,15 @@ private fun createAlpineSession(
         append("  echo 'First-boot setup failed. Check your internet/VPN connection and reopen the app to retry.' >&2\n")
         append("  exit 1\n")
         append("}\n")
-        append("if [ ! -f /.packmux_ready ]; then\n")
+        append("if [ \"\$(cat /.packmux_ready 2>/dev/null)\" != '")
+        append(setupDigest)
+        append("' ]; then\n")
+        append("  mkdir -p /etc/apk\n")
+        append("  printf '%s/v3.21/main\\n%s/v3.21/community\\n' '")
+        append(mirror)
+        append("' '")
+        append(mirror)
+        append("' > /etc/apk/repositories\n")
         if (alpine.packages.isNotEmpty()) {
             append("  echo 'Updating Alpine package index...'\n")
             append("  retry apk update || fail_setup\n")
@@ -120,7 +133,9 @@ private fun createAlpineSession(
             append(escaped)
             append("' || fail_setup\n")
         }
-        append("  touch /.packmux_ready\n")
+        append("  printf '%s\\n' '")
+        append(setupDigest)
+        append("' > /.packmux_ready.tmp && mv /.packmux_ready.tmp /.packmux_ready\n")
         append("fi\n")
         append("exec \"\$@\"\n")
     }
@@ -142,6 +157,14 @@ private fun createAlpineSession(
         *alpine.cmd.toTypedArray(),
     )
     return TerminalSession(proot, home, argv, env, TRANSCRIPT_ROWS, client)
+}
+
+private fun alpineSetupDigest(alpine: AlpineConfig): String {
+    val payload = alpine.mirror.trimEnd('/') + "\n" +
+        alpine.packages.joinToString(",") + "\n" +
+        alpine.setup.joinToString("\n")
+    val bytes = MessageDigest.getInstance("SHA-256").digest(payload.toByteArray(Charsets.UTF_8))
+    return bytes.joinToString("") { "%02x".format(it) }
 }
 
 class TerminalBridge(
