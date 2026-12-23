@@ -68,6 +68,7 @@ runtime:
   entry: ./sysdash-arm64   # ELF64 little-endian (EM_AARCH64)
   args: []                 # optional
   network: false           # optional; true grants INTERNET (defaults: false bundled, true alpine)
+  share_text: false        # optional; true adds text/plain Share Sheet handler -> PACKMUX_SHARED_TEXT
   env:                     # HOME, TMPDIR, and LD_LIBRARY_PATH are set at runtime
     TERM: xterm-256color
   files:                   # optional; extracted into $HOME when bundle_hash changes
@@ -79,8 +80,10 @@ ui:
   bg: "#1C1B1A"
   fg: "#ECE6DC"
   accent: "#D89A7A"
-  keys: [UP, DOWN, LEFT, RIGHT, ENTER, ESC, TAB, CTRL+C]
+  keys: [UP, DOWN, LEFT, RIGHT, ENTER, ESC, TAB, CTRL+C] # also supports CTRL, ALT (sticky), HOME, END, PGUP, PGDN, PASTE
 ```
+
+When a session exits, a `Restart` / `Close` bar appears above the key bar. On Alpine bootstrap failure, `Retry` and `Reset Alpine` buttons let users recover without clearing app data.
 
 `alpine` mode (omit `runtime.entry`):
 
@@ -100,6 +103,8 @@ runtime:
 
 In `alpine` mode, `/.packmux_ready` stores a SHA-256 digest of `mirror + packages + setup`, so in-place APK upgrades automatically re-run `apk` and `setup` when those fields change.
 
+Because `alpine` mode targets API `28` for SELinux `proot` compatibility, some OEM installers (such as Samsung OneUI) may warn that the app was built for an older version of Android. Tap **More details -> Install anyway** to proceed.
+
 Relative paths (`entry`, `files[].src`, `libs[]`, `icon`) are resolved relative to the directory containing `packmux.yaml`.
 
 ## Release Signing
@@ -115,7 +120,7 @@ packmux keygen --out packmux-release.keystore --alias packmux --print-ci
 ## GitHub Actions
 
 ```yaml
-- uses: arshiacomplus/packmux@v0.5.1
+- uses: arshiacomplus/packmux@v0.6.0
   id: pack
   env:
     PACKMUX_KEYSTORE_B64: ${{ secrets.PACKMUX_KEYSTORE_B64 }}

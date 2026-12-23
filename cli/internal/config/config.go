@@ -35,6 +35,8 @@ var (
 	validKeys   = map[string]bool{
 		"UP": true, "DOWN": true, "LEFT": true, "RIGHT": true,
 		"ENTER": true, "ESC": true, "TAB": true, "CTRL+C": true,
+		"CTRL": true, "ALT": true, "HOME": true, "END": true,
+		"PGUP": true, "PGDN": true, "PASTE": true,
 	}
 	pkgNameRe  = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+$`)
 	apkPkgRe   = regexp.MustCompile(`^[A-Za-z0-9_.+~-]+$`)
@@ -91,15 +93,16 @@ type AlpineConfig struct {
 }
 
 type RuntimeConfig struct {
-	Mode    string            `yaml:"mode"`
-	Arch    string            `yaml:"arch"`
-	Entry   string            `yaml:"entry,omitempty"`
-	Args    []string          `yaml:"args"`
-	Env     map[string]string `yaml:"env"`
-	Network *bool             `yaml:"network,omitempty"`
-	Files   []FileSpec        `yaml:"files,omitempty"`
-	Libs    []string          `yaml:"libs,omitempty"`
-	Alpine  *AlpineConfig     `yaml:"alpine,omitempty"`
+	Mode      string            `yaml:"mode"`
+	Arch      string            `yaml:"arch"`
+	Entry     string            `yaml:"entry,omitempty"`
+	Args      []string          `yaml:"args"`
+	Env       map[string]string `yaml:"env"`
+	Network   *bool             `yaml:"network,omitempty"`
+	ShareText bool              `yaml:"share_text,omitempty"`
+	Files     []FileSpec        `yaml:"files,omitempty"`
+	Libs      []string          `yaml:"libs,omitempty"`
+	Alpine    *AlpineConfig     `yaml:"alpine,omitempty"`
 }
 
 func (r RuntimeConfig) NeedsInternet() bool {

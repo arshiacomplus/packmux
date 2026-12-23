@@ -213,3 +213,69 @@ func TestCopyDirSkipsJunk(t *testing.T) {
 		}
 	}
 }
+
+func TestPatchManifestShareText(t *testing.T) {
+	dir := t.TempDir()
+	selfClosing := `<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="dev.packmux">
+    <application android:label="Packmux">
+        <activity android:name="dev.packmux.MainActivity"/>
+    </application>
+</manifest>`
+	openTag := `<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="dev.packmux">
+    <application android:label="Packmux">
+        <activity android:name="dev.packmux.MainActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>`
+
+	cfg := &config.Config{
+		App:     config.AppConfig{Name: "Share", ID: "io.packmux.share", Version: "0.6.0"},
+		Runtime: config.RuntimeConfig{Mode: "bundled", ShareText: true},
+	}
+
+	for name, body := range map[string]string{"self-closing": selfClosing, "open": openTag} {
+		t.Run(name, func(t *testing.T) {
+			p := filepath.Join(dir, name+".xml")
+			if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := patchManifest(p, cfg); err != nil {
+				t.Fatalf("patchManifest: %v", err)
+			}
+			got, _ := os.ReadFile(p)
+			s := string(got)
+			for _, want := range []string{
+				`android.intent.action.SEND`,
+				`android.intent.category.DEFAULT`,
+				`android:mimeType="text/plain"`,
+				`</activity>`,
+			} {
+				if !strings.Contains(s, want) {
+					t.Fatalf("expected %q in patched manifest:\n%s", want, s)
+				}
+			}
+		})
+	}
+
+	noShare := filepath.Join(dir, "noshare.xml")
+	if err := os.WriteFile(noShare, []byte(openTag), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfgOff := &config.Config{
+		App:     config.AppConfig{Name: "Share", ID: "io.packmux.share", Version: "0.6.0"},
+		Runtime: config.RuntimeConfig{Mode: "bundled", ShareText: false},
+	}
+	if err := patchManifest(noShare, cfgOff); err != nil {
+		t.Fatal(err)
+	}
+	gotOff, _ := os.ReadFile(noShare)
+	if strings.Contains(string(gotOff), "android.intent.action.SEND") {
+		t.Fatalf("did not expect ACTION_SEND when share_text is false:\n%s", gotOff)
+	}
+}

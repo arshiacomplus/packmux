@@ -268,3 +268,41 @@ func TestVersionCodeAndNetwork(t *testing.T) {
 		t.Fatal("expected error for negative version_code")
 	}
 }
+
+func TestShareTextAndExtraKeys(t *testing.T) {
+	dir := t.TempDir()
+	entry := filepath.Join(dir, "app-arm64")
+	writeFakeELF(t, entry, 2, elfMachineARM)
+
+	p := filepath.Join(dir, "packmux.yaml")
+	body := `app:
+  name: Share
+  id: io.packmux.share
+  version: 0.6.0
+runtime:
+  entry: ./app-arm64
+  share_text: true
+ui:
+  keys: [CTRL, ALT, HOME, END, PGUP, PGDN, PASTE, ESC, TAB, ENTER, UP, DOWN, LEFT, RIGHT, CTRL+C]
+`
+	if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(p)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !cfg.Runtime.ShareText {
+		t.Fatal("expected runtime.share_text true")
+	}
+	if len(cfg.UI.Keys) != 15 {
+		t.Fatalf("got %d keys, want 15", len(cfg.UI.Keys))
+	}
+
+	if err := os.WriteFile(p, []byte("app:\n  name: Share\n  id: io.packmux.share\n  version: 0.6.0\nruntime:\n  entry: ./app-arm64\nui:\n  keys: [BOGUS]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(p); err == nil {
+		t.Fatal("expected error for unsupported key")
+	}
+}

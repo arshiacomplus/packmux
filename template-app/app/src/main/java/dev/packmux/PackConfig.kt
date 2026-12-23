@@ -78,7 +78,7 @@ fun loadPackConfig(context: Context): PackConfig {
     val accent = parseColor(uiObj, "accent")
     val keys = uiObj.getJSONArray("keys").toStringList()
     for (key in keys) {
-        keyToAnsiBytes(key, appCursor = false)
+        require(isSupportedKey(key)) { "packmux.json: unsupported key '$key'" }
     }
 
     return PackConfig(

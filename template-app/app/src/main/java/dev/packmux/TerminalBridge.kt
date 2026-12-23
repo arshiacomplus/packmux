@@ -52,22 +52,28 @@ fun createPackSession(
     context: Context,
     config: PackConfig,
     client: TerminalSessionClient,
+    sharedText: String? = null,
 ): TerminalSession {
     val cwd = context.filesDir.absolutePath
+    val extraEnv = if (!sharedText.isNullOrEmpty()) {
+        LinkedHashMap<String, String>(config.env).apply { put("PACKMUX_SHARED_TEXT", sharedText) }
+    } else {
+        config.env
+    }
     if (config.mode == "alpine") {
         val alpine = requireNotNull(config.alpine) { "alpine config missing" }
-        return createAlpineSession(context, config, alpine, client)
+        return createAlpineSession(context, extraEnv, alpine, client)
     }
     val binary = File(context.applicationInfo.nativeLibraryDir, ENTRY_BINARY).absolutePath
     // termux.c passes argv directly to execvp, so argv[0] must be set explicitly.
     val argv = arrayOf(binary, *config.args.toTypedArray())
-    val env = buildTerminalEnv(context, config.env)
+    val env = buildTerminalEnv(context, extraEnv)
     return TerminalSession(binary, cwd, argv, env, TRANSCRIPT_ROWS, client)
 }
 
 private fun createAlpineSession(
     context: Context,
-    config: PackConfig,
+    extraEnv: Map<String, String>,
     alpine: AlpineConfig,
     client: TerminalSessionClient,
 ): TerminalSession {
@@ -78,7 +84,7 @@ private fun createAlpineSession(
     val rootfs = File(home, "rootfs").absolutePath
     val prootTmp = File(home, "tmp").apply { mkdirs() }.absolutePath
 
-    val envMap = LinkedHashMap<String, String>(config.env)
+    val envMap = LinkedHashMap<String, String>(extraEnv)
     envMap["PROOT_LOADER"] = loader
     envMap["PROOT_TMP_DIR"] = prootTmp
     envMap["PROOT_NO_SECCOMP"] = "1"
@@ -171,6 +177,10 @@ class TerminalBridge(
     private val activity: Activity,
     private val terminalView: TerminalView,
     private val initialTextSizePx: Int,
+    private val onSessionExit: () -> Unit = {},
+    private val readCtrl: () -> Boolean = { false },
+    private val readAlt: () -> Boolean = { false },
+    private val onModifierConsumed: () -> Unit = {},
 ) : TerminalSessionClient, TerminalViewClient {
 
     private var currentTextSizePx = initialTextSizePx
@@ -187,7 +197,10 @@ class TerminalBridge(
     }
 
     override fun onSessionFinished(finishedSession: TerminalSession) {
-        terminalView.onScreenUpdated()
+        activity.runOnUiThread {
+            terminalView.onScreenUpdated()
+            onSessionExit()
+        }
     }
 
     override fun onCopyTextToClipboard(session: TerminalSession, text: String) {
@@ -249,19 +262,28 @@ class TerminalBridge(
         return false
     }
 
-    override fun onKeyUp(keyCode: Int, e: KeyEvent): Boolean = false
+    override fun onKeyUp(keyCode: Int, e: KeyEvent): Boolean {
+        if (!KeyEvent.isModifierKey(keyCode)) {
+            onModifierConsumed()
+        }
+        return false
+    }
 
     override fun onLongPress(event: MotionEvent): Boolean = false
 
-    override fun readControlKey(): Boolean = false
+    override fun readControlKey(): Boolean = readCtrl()
 
-    override fun readAltKey(): Boolean = false
+    override fun readAltKey(): Boolean = readAlt()
 
     override fun readShiftKey(): Boolean = false
 
     override fun readFnKey(): Boolean = false
 
-    override fun onCodePoint(codePoint: Int, ctrlDown: Boolean, session: TerminalSession): Boolean = false
+    // TerminalView reads modifiers before invoking onCodePoint, so disarming here preserves them for this character.
+    override fun onCodePoint(codePoint: Int, ctrlDown: Boolean, session: TerminalSession): Boolean {
+        onModifierConsumed()
+        return false
+    }
 
     override fun onEmulatorSet() {
         terminalView.onScreenUpdated()

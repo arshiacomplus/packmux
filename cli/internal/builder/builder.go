@@ -38,6 +38,7 @@ var (
 		".git": true, "__pycache__": true, ".venv": true, "venv": true,
 	}
 	appTagRe        = regexp.MustCompile(`<application\b[^>]*>`)
+	mainActivityRe  = regexp.MustCompile(`<activity\b[^>]*\bandroid:name="dev\.packmux\.MainActivity"[^>]*/?>`)
 	labelAttrRe     = regexp.MustCompile(`\bandroid:label="[^"]*"`)
 	iconAttrRe      = regexp.MustCompile(`\bandroid:icon="[^"]*"`)
 	versionCodeRe   = regexp.MustCompile(`(?m)^(\s*versionCode:\s*).*$`)
@@ -329,6 +330,26 @@ func patchManifest(path string, cfg *config.Config) error {
 	}
 
 	content = content[:loc[0]] + permPrefix + appTag + content[loc[1]:]
+
+	if cfg.Runtime.ShareText && !strings.Contains(content, "android.intent.action.SEND") {
+		actLoc := mainActivityRe.FindStringIndex(content)
+		if actLoc == nil {
+			return fmt.Errorf("AndroidManifest.xml missing MainActivity element for share_text")
+		}
+		actTag := content[actLoc[0]:actLoc[1]]
+		filter := "\n            <intent-filter>\n" +
+			"                <action android:name=\"android.intent.action.SEND\"/>\n" +
+			"                <category android:name=\"android.intent.category.DEFAULT\"/>\n" +
+			"                <data android:mimeType=\"text/plain\"/>\n" +
+			"            </intent-filter>"
+		if strings.HasSuffix(actTag, "/>") {
+			actTag = strings.TrimSuffix(actTag, "/>") + ">" + filter + "\n        </activity>"
+		} else {
+			actTag += filter
+		}
+		content = content[:actLoc[0]] + actTag + content[actLoc[1]:]
+	}
+
 	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
 		return fmt.Errorf("write AndroidManifest.xml: %w", err)
 	}

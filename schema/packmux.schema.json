@@ -2,7 +2,7 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "https://raw.githubusercontent.com/arshiacomplus/packmux/main/schema/packmux.schema.json",
   "title": "packmux configuration",
-  "description": "Configuration schema for packmux v0.5.1 (packmux.yaml).",
+  "description": "Configuration schema for packmux v0.6.0 (packmux.yaml).",
   "type": "object",
   "additionalProperties": false,
   "required": ["app", "runtime"],
@@ -82,6 +82,11 @@
         "network": {
           "type": "boolean",
           "description": "Inject android.permission.INTERNET (defaults to false for bundled, true for alpine)."
+        },
+        "share_text": {
+          "type": "boolean",
+          "default": false,
+          "description": "Add a text/plain ACTION_SEND intent filter and pass shared text as PACKMUX_SHARED_TEXT."
         },
         "files": {
           "type": "array",
@@ -213,7 +218,23 @@
           "description": "Buttons displayed in ExtraKeysBar.",
           "items": {
             "type": "string",
-            "enum": ["UP", "DOWN", "LEFT", "RIGHT", "ENTER", "ESC", "TAB", "CTRL+C"]
+            "enum": [
+              "UP",
+              "DOWN",
+              "LEFT",
+              "RIGHT",
+              "ENTER",
+              "ESC",
+              "TAB",
+              "CTRL+C",
+              "CTRL",
+              "ALT",
+              "HOME",
+              "END",
+              "PGUP",
+              "PGDN",
+              "PASTE"
+            ]
           }
         }
       }

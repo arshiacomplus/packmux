@@ -23,6 +23,12 @@ private val bootstrapLock = Any()
 fun isAlpineReady(context: Context): Boolean =
     File(File(context.filesDir, ROOTFS_DIR), EXTRACTED_MARKER).isFile
 
+fun resetAlpine(context: Context) = synchronized(bootstrapLock) {
+    val home = context.filesDir
+    File(home, ROOTFS_DIR).deleteRecursively()
+    File(home, "rootfs.tar.gz.tmp").delete()
+}
+
 fun bootstrapAlpine(context: Context, alpine: AlpineConfig, onStatus: (String) -> Unit) = synchronized(bootstrapLock) {
     val home = context.filesDir
     val rootfs = File(home, ROOTFS_DIR)
