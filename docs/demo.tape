@@ -5,10 +5,10 @@ Require vhs
 Set Shell "bash"
 Set FontSize 16
 Set LineHeight 1.15
-Set Width 880
-Set Height 500
+Set Width 920
+Set Height 460
 Set Padding 22
-Set Framerate 30
+Set Framerate 24
 Set WindowBar Colorful
 Set BorderRadius 10
 Set TypingSpeed 45ms
@@ -21,17 +21,18 @@ Type 'export ROOT="$PWD"; export PATH="$ROOT/cli:$PATH"; export ANDROID_HOME="${
 Enter
 Type 'export PACKMUX_TEMPLATE="$ROOT/template-app/app/build/outputs/apk/release/app-release-unsigned.apk"'
 Enter
-Type 'DEMO_DIR="$(mktemp -d)" && trap "rm -rf $DEMO_DIR" EXIT'
+Type 'DEMO_ROOT="$(mktemp -d)" && trap "rm -rf $DEMO_ROOT" EXIT && mkdir -p "$DEMO_ROOT/sysdash"'
 Enter
-Type 'cp "$ROOT/examples/sysdash/packmux.yaml" "$ROOT/examples/sysdash/motd.txt" "$ROOT/examples/sysdash/sysdash-arm64" "$DEMO_DIR/"'
+Type 'cp "$ROOT/examples/sysdash/main.go" "$ROOT/examples/sysdash/motd.txt" "$ROOT/examples/sysdash/sysdash-arm64" "$DEMO_ROOT/sysdash/"'
 Enter
-Type 'cd "$DEMO_DIR" && clear'
+Type 'cd "$DEMO_ROOT/sysdash" && clear'
 Enter
 Sleep 400ms
 Show
 
-Type "cat packmux.yaml"
+Type "packmux init --auto"
 Enter
+Wait+Screen@10s /created packmux\.yaml/
 Sleep 1.5s
 
 Type "packmux build"
