@@ -15,6 +15,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-go@v5
         with:
           go-version-file: cli/go.mod
@@ -35,7 +37,43 @@ jobs:
         uses: actions/attest-build-provenance@v2
         with:
           subject-path: "dist/*"
+      - name: Prepare release notes
+        run: |
+          set -euo pipefail
+          NOTES="$RUNNER_TEMP/release-notes.md"
+          PREV_TAG="$(git describe --tags --abbrev=0 "${GITHUB_REF_NAME}^" 2>/dev/null || true)"
+
+          if [ -f CHANGELOG.md ]; then
+            awk -v tag="$GITHUB_REF_NAME" '
+              BEGIN { prefix = "## " tag; plen = length(prefix) }
+              substr($0, 1, plen) == prefix && (length($0) == plen || substr($0, plen + 1, 1) ~ /[[:space:]]/) { found=1; next }
+              found && /^## / { exit }
+              found { lines[++n] = $0 }
+              END {
+                start = 1
+                while (start <= n && lines[start] ~ /^[[:space:]]*$/) start++
+                end = n
+                while (end >= start && lines[end] ~ /^[[:space:]]*$/) end--
+                for (i = start; i <= end; i++) print lines[i]
+              }
+            ' CHANGELOG.md > "$NOTES"
+          else
+            : > "$NOTES"
+          fi
+
+          if [ ! -s "$NOTES" ]; then
+            if [ -n "$PREV_TAG" ]; then
+              git log --no-merges --pretty='- %s (%h)' "${PREV_TAG}..${GITHUB_REF_NAME}" > "$NOTES"
+            else
+              git log --no-merges --pretty='- %s (%h)' "$GITHUB_REF_NAME" > "$NOTES"
+            fi
+          fi
+
+          if [ -n "$PREV_TAG" ]; then
+            printf '\n**Full Changelog:** https://github.com/%s/compare/%s...%s\n' \
+              "$GITHUB_REPOSITORY" "$PREV_TAG" "$GITHUB_REF_NAME" >> "$NOTES"
+          fi
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "${GITHUB_REF_NAME}" dist/* --generate-notes
+        run: gh release create "${GITHUB_REF_NAME}" dist/* --notes-file "$RUNNER_TEMP/release-notes.md"
