@@ -1,9 +1,9 @@
 name: packmux
-description: Package an arm64-v8a CLI/TUI binary or Alpine app into a standalone Android APK using packmux.
+description: Package an arm64-v8a CLI/TUI binary or Alpine app into a standalone Android APK using packmux (zero Java/Android SDK required for PEM keys).
 
 inputs:
   version:
-    description: packmux release tag to download (e.g. v0.6.0) or "latest".
+    description: packmux release tag to download (e.g. v0.7.0) or "latest".
     required: false
     default: latest
   working-directory:
@@ -27,28 +27,6 @@ outputs:
 runs:
   using: composite
   steps:
-    - name: Ensure Android build tools and apktool
-      shell: bash
-      run: |
-        set -euo pipefail
-        if ! command -v zipalign >/dev/null 2>&1 || ! command -v apksigner >/dev/null 2>&1; then
-          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
-          if [ -z "$SDK" ] || [ ! -d "$SDK/build-tools" ]; then
-            echo "error: zipalign/apksigner not found and ANDROID_HOME/build-tools is missing" >&2
-            exit 1
-          fi
-          BT="$(ls -1d "$SDK"/build-tools/* | sort -V | tail -n 1)"
-          echo "$BT" >> "$GITHUB_PATH"
-        fi
-        if ! command -v keytool >/dev/null 2>&1; then
-          echo "error: keytool not found (set up JDK 17 before running this action)" >&2
-          exit 1
-        fi
-        if ! command -v apktool >/dev/null 2>&1; then
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq apktool >/dev/null
-        fi
-
     - name: Install packmux
       shell: bash
       env:
@@ -90,6 +68,7 @@ runs:
         PACKMUX_OUTPUT: ${{ inputs.output }}
       run: |
         set -euo pipefail
+        # PEM keys via PACKMUX_KEYSTORE_B64 require no password; legacy .keystore/.jks files also read PACKMUX_KEYSTORE_PASS / PACKMUX_KEY_ALIAS.
         packmux doctor
         BUILD_ARGS=(-c "$PACKMUX_CONFIG")
         if [ -n "$PACKMUX_OUTPUT" ]; then

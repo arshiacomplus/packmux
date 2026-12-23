@@ -1,6 +1,6 @@
 # packmux
 
-Package an `arm64-v8a` CLI or TUI binary—or an Alpine/Python app—into a standalone Android APK backed by Termux's `terminal-view`, without Gradle at pack time.
+Package an `arm64-v8a` CLI or TUI binary—or an Alpine/Python app—into a standalone Android APK backed by Termux's `terminal-view`. Single zero-dependency binary: no Java, no Gradle, no `apktool`, and no Android SDK required.
 
 [![Release](https://img.shields.io/github/v/release/arshiacomplus/packmux?color=D89A7A&labelColor=272523)](https://github.com/arshiacomplus/packmux/releases)
 [![CI](https://img.shields.io/github/actions/workflow/status/arshiacomplus/packmux/ci.yml?branch=main&color=9BB395&labelColor=272523)](https://github.com/arshiacomplus/packmux/actions/workflows/ci.yml)
@@ -42,7 +42,7 @@ On first build outside the repo, `packmux` downloads `packmux-template.apk` (and
 ```text
 packmux init [--auto] [--dry-run] [--json] [--name NAME] [--id ID] [--entry PATH] [--force]
 packmux build [-c packmux.yaml] [-t template.apk] [-o output.apk] [--keystore path --ks-pass pass --ks-alias alias --ks-key-pass pass]
-packmux keygen [--out path] [--alias name] [--pass pass] [--dname dn] [--print-ci] [--force]
+packmux keygen [--out release.pem] [--type rsa|ecdsa] [--dname dn] [--print-ci] [--force]
 packmux doctor [--json]
 packmux version
 ```
@@ -109,32 +109,33 @@ Relative paths (`entry`, `files[].src`, `libs[]`, `icon`) are resolved relative 
 
 ## Release Signing
 
-Generate a PKCS12 release keystore (never commit it or put passwords in `packmux.yaml`):
+Generate a release PEM key in pure Go (no password or Java required; never commit private keys or put passwords in `packmux.yaml`):
 
 ```bash
-packmux keygen --out packmux-release.keystore --alias packmux --print-ci
+packmux keygen --out release.pem --type ecdsa --print-ci
 ```
 
-`packmux build` checks flags first, then env vars (`PACKMUX_KEYSTORE` or `PACKMUX_KEYSTORE_B64`, `PACKMUX_KEYSTORE_PASS`, `PACKMUX_KEY_ALIAS`, `PACKMUX_KEY_PASS`), and falls back to `~/.config/packmux/debug.keystore`.
+`packmux build` signs using APK Signature Scheme v2 in pure Go (RSA-2048 or ECDSA P-256), auto-generating `<cache>/packmux/debug.pem` when no release key is set. Checks flags first, then env vars (`PACKMUX_KEYSTORE` or `PACKMUX_KEYSTORE_B64`). Legacy `.keystore`/`.jks`/`.p12` files remain supported via optional `apksigner` / `keytool` fallback when `PACKMUX_KEYSTORE_PASS` (and optional `PACKMUX_KEY_ALIAS` / `PACKMUX_KEY_PASS`) are provided.
 
 ## GitHub Actions
 
+No Java, `apktool`, or Android SDK setup is needed for PEM signing:
+
 ```yaml
-- uses: arshiacomplus/packmux@v0.6.0
+- uses: arshiacomplus/packmux@v0.7.0
   id: pack
   env:
     PACKMUX_KEYSTORE_B64: ${{ secrets.PACKMUX_KEYSTORE_B64 }}
-    PACKMUX_KEYSTORE_PASS: ${{ secrets.PACKMUX_KEYSTORE_PASS }}
-    PACKMUX_KEY_ALIAS: ${{ secrets.PACKMUX_KEY_ALIAS }}
-    PACKMUX_KEY_PASS: ${{ secrets.PACKMUX_KEY_PASS }}
 - run: ls -lh "${{ steps.pack.outputs.apk-path }}"
 ```
 
 ## Requirements
 
-- `apktool` (in `PATH`)
-- `zipalign` and `apksigner` (in `PATH` or `$ANDROID_HOME/build-tools/<latest>/`)
-- `keytool` (in `PATH`; creates `~/.config/packmux/debug.keystore` once if `--keystore` is omitted)
+None for `packmux build` or `packmux keygen` (pure-Go AXML patcher, aligned ZIP packager, APK v2 signer, and PEM key generator).
+
+Optional tools:
+- `adb` (device install and testing)
+- `apksigner` / `keytool` (only for legacy `.keystore`/`.jks`/`.p12` release keystores)
 
 ## Editor & AI Agent Support
 

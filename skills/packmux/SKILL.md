@@ -1,11 +1,11 @@
 ---
 name: packmux
-description: Convert an existing CLI or TUI repository into a standalone Android APK using packmux v0.6.0 (bundled native arm64-v8a binary or proot Alpine runtime).
+description: Convert an existing CLI or TUI repository into a standalone Android APK using packmux v0.7.0 (zero-dependency single binary supporting bundled arm64-v8a or proot Alpine runtime).
 ---
 
 # Packaging a CLI/TUI App with `packmux`
 
-Follow these four steps when packaging a repository into an Android APK with `packmux` v0.6.0. Do not modify `packmux` itself; write `packmux.yaml` in the target project directory.
+Follow these four steps when packaging a repository into an Android APK with `packmux` v0.7.0 (no Java, `apktool`, or Android SDK required). Do not modify `packmux` itself; write `packmux.yaml` in the target project directory.
 
 ## 1. Detect Stack and Check Tools
 
@@ -35,7 +35,7 @@ Fix any warnings returned by `packmux init --auto` before building:
 
 ## 3. Write and Review `packmux.yaml`
 
-Run `packmux init --auto` (add `--force` if overwriting) so the file starts with the schema header and uses only fields supported by `packmux` v0.6.0 (`app` supports optional `version_code >= 1`, auto-derived from semver `app.version` if omitted; `runtime` supports optional `network` bool defaulting to `false` bundled / `true` alpine and `share_text` bool to accept Android `text/plain` Share Sheet input via `PACKMUX_SHARED_TEXT`; `ui` uses `bg`, `fg`, `accent`, `keys`; `alpine` supports optional `mirror`; unknown keys fail fast):
+Run `packmux init --auto` (add `--force` if overwriting) so the file starts with the schema header and uses only fields supported by `packmux` v0.7.0 (`app` supports optional `version_code >= 1`, auto-derived from semver `app.version` if omitted; `runtime` supports optional `network` bool defaulting to `false` bundled / `true` alpine and `share_text` bool to accept Android `text/plain` Share Sheet input via `PACKMUX_SHARED_TEXT`; `ui` uses `bg`, `fg`, `accent`, `keys`; `alpine` supports optional `mirror`; unknown keys fail fast):
 
 ```yaml
 # yaml-language-server: $schema=https://raw.githubusercontent.com/arshiacomplus/packmux/main/schema/packmux.schema.json
@@ -52,13 +52,11 @@ Review `runtime.files` (drop unrelated repo docs/desktop scripts if unwanted), `
 
 ```sh
 packmux build
-aapt dump badging <app.id>.apk
-apksigner verify <app.id>.apk
 ```
 
-For release signing, run `packmux keygen --print-ci` and pass `PACKMUX_KEYSTORE_B64`, `PACKMUX_KEYSTORE_PASS`, `PACKMUX_KEY_ALIAS`, and `PACKMUX_KEY_PASS` via env/secrets (or use `uses: arshiacomplus/packmux@v0.6.0`). Never store keystore passwords in `packmux.yaml`.
+For release signing, run `packmux keygen --out release.pem --type ecdsa --print-ci` and pass `PACKMUX_KEYSTORE_B64` via env/secrets (or use `uses: arshiacomplus/packmux@v0.7.0`, zero Java/SDK setup). Legacy `.keystore`/`.jks`/`.p12` files remain supported via optional `apksigner` fallback with `PACKMUX_KEYSTORE_PASS` / `PACKMUX_KEY_ALIAS` / `PACKMUX_KEY_PASS`. Never store private keys or passwords in `packmux.yaml`.
 
-Confirm `targetSdkVersion` (`33` for `bundled`, `28` for `alpine`) and `INTERNET` permission (for `alpine`). If an Android device is connected via `adb`:
+If Android SDK tools are installed, you can optionally run `aapt dump badging <app.id>.apk` and `apksigner verify <app.id>.apk` to confirm `targetSdkVersion` (`33` for `bundled`, `28` for `alpine`) and `INTERNET` permission (for `alpine`). If an Android device is connected via `adb`:
 
 ```sh
 adb install -r <app.id>.apk

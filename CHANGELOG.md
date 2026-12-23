@@ -1,5 +1,20 @@
 # Changelog
 
+## v0.7.0
+
+### Pure-Go APK Builder (`internal/axml` + `internal/apkzip`)
+- Replaced `apktool` and `zipalign` with direct binary `AndroidManifest.xml` patching and 4-byte/4096-byte page-aligned ZIP repackaging.
+
+### Pure-Go APK Signature Scheme v2 (`internal/apksig`) & PEM Keygen
+- Replaced `apksigner` and `keytool` with built-in APK Signature Scheme v2 signing (RSA-2048 and ECDSA P-256).
+- `packmux keygen` now defaults to `--out release.pem` (`--type rsa|ecdsa`) with zero external tools; auto-generated debug keys are stored at `<cache>/packmux/debug.pem`.
+- Legacy `.keystore`/`.jks`/`.p12` files remain supported via optional `apksigner` / `keytool` fallback.
+
+### Zero-Dependency CLI & Faster CI
+- Warm builds drop from ~2s to ~40–65ms with no Java, `apktool`, or Android SDK required.
+- Simplified `packmux doctor` to report built-in pure-Go components and treat `adb`, `apksigner`, and `keytool` as optional.
+- Removed Java, `apktool`, and Android SDK setup steps from `action.yml`.
+
 ## v0.6.0
 
 ### Added

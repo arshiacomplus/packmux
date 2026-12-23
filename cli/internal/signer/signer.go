@@ -1,8 +1,16 @@
 package signer
 
 import (
+	"bytes"
+	"crypto"
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/base64"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"math/big"
@@ -12,11 +20,12 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
+
+	"github.com/arshiacomplus/packmux/internal/apksig"
 )
 
 const (
-	defaultDebugAlias   = "androiddebugkey"
-	defaultDebugPass    = "android"
 	defaultReleaseAlias = "packmux"
 	passwordAlphabet    = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
 )
@@ -34,6 +43,7 @@ type ResolvedKeystore struct {
 	Alias    string
 	KeyPass  string
 	IsDebug  bool
+	IsPEM    bool
 	TempFile string
 }
 
@@ -43,37 +53,36 @@ func (k *ResolvedKeystore) Cleanup() {
 	}
 }
 
-func AlignAndSign(unsignedAPK, outputAPK string, opts Options) error {
-	zipalign, err := FindBuildTool("zipalign")
-	if err != nil {
-		return err
-	}
-	apksigner, err := FindBuildTool("apksigner")
-	if err != nil {
-		return err
-	}
-
-	alignedAPK := filepath.Join(filepath.Dir(unsignedAPK), "aligned.apk")
-	if err := runCmd(zipalign, "-p", "-f", "4", unsignedAPK, alignedAPK); err != nil {
-		return fmt.Errorf("zipalign failed: %w", err)
-	}
-
+func SignAPK(alignedAPK, outputAPK string, opts Options) error {
 	ks, err := ResolveKeystore(opts)
 	if err != nil {
 		return err
 	}
 	defer ks.Cleanup()
 
-	if ks.IsDebug {
-		fmt.Fprintln(os.Stderr, "signing with local debug keystore (set --keystore or PACKMUX_KEYSTORE_B64 for release builds)")
-	} else {
-		fmt.Fprintf(os.Stderr, "signing with release keystore (alias: %s)\n", ks.Alias)
-	}
-
 	if err := os.MkdirAll(filepath.Dir(outputAPK), 0o755); err != nil {
 		return fmt.Errorf("create output dir: %w", err)
 	}
 
+	if ks.IsPEM {
+		if ks.IsDebug {
+			fmt.Fprintln(os.Stderr, "signing with local debug key (set --keystore or PACKMUX_KEYSTORE_B64 for release builds)")
+		} else {
+			fmt.Fprintf(os.Stderr, "signing with release PEM key (%s)\n", ks.Path)
+		}
+		key, cert, err := LoadPEM(ks.Path)
+		if err != nil {
+			return err
+		}
+		return apksig.SignFile(alignedAPK, outputAPK, key, cert)
+	}
+
+	apksigner, err := FindBuildTool("apksigner")
+	if err != nil {
+		return fmt.Errorf("legacy keystore requires apksigner (%w); consider switching to a .pem key via 'packmux keygen'", err)
+	}
+
+	fmt.Fprintf(os.Stderr, "signing with legacy release keystore (alias: %s)\n", ks.Alias)
 	err = runCmdEnv(
 		[]string{
 			"PACKMUX_INTERNAL_KS_PASS=" + ks.Pass,
@@ -117,6 +126,19 @@ func ResolveKeystore(opts Options) (*ResolvedKeystore, error) {
 	}
 
 	if ksPath != "" {
+		info, err := os.Stat(ksPath)
+		if err != nil {
+			return nil, fmt.Errorf("keystore %s: %w", ksPath, err)
+		}
+		if info.IsDir() {
+			return nil, fmt.Errorf("keystore %s is a directory", ksPath)
+		}
+		if isPEMFile(ksPath) {
+			return &ResolvedKeystore{
+				Path:  ksPath,
+				IsPEM: true,
+			}, nil
+		}
 		if ksPass == "" {
 			return nil, errors.New("custom keystore requires --ks-pass or PACKMUX_KEYSTORE_PASS")
 		}
@@ -126,24 +148,22 @@ func ResolveKeystore(opts Options) (*ResolvedKeystore, error) {
 		if keyPass == "" {
 			keyPass = ksPass
 		}
-		info, err := os.Stat(ksPath)
-		if err != nil {
-			return nil, fmt.Errorf("keystore %s: %w", ksPath, err)
-		}
-		if info.IsDir() {
-			return nil, fmt.Errorf("keystore %s is a directory", ksPath)
-		}
 		return &ResolvedKeystore{
 			Path:    ksPath,
 			Pass:    ksPass,
 			Alias:   ksAlias,
 			KeyPass: keyPass,
-			IsDebug: false,
 		}, nil
 	}
 
 	if strings.TrimSpace(ksB64) != "" {
-		if ksPass == "" {
+		cleaned := strings.NewReplacer("\n", "", "\r", "", " ", "", "\t", "").Replace(ksB64)
+		raw, err := base64.StdEncoding.DecodeString(cleaned)
+		if err != nil {
+			return nil, fmt.Errorf("decode PACKMUX_KEYSTORE_B64: %w", err)
+		}
+		isPEM := isPEMBytes(raw)
+		if !isPEM && ksPass == "" {
 			return nil, errors.New("PACKMUX_KEYSTORE_B64 requires --ks-pass or PACKMUX_KEYSTORE_PASS")
 		}
 		if ksAlias == "" {
@@ -152,12 +172,11 @@ func ResolveKeystore(opts Options) (*ResolvedKeystore, error) {
 		if keyPass == "" {
 			keyPass = ksPass
 		}
-		cleaned := strings.NewReplacer("\n", "", "\r", "", " ", "", "\t", "").Replace(ksB64)
-		raw, err := base64.StdEncoding.DecodeString(cleaned)
-		if err != nil {
-			return nil, fmt.Errorf("decode PACKMUX_KEYSTORE_B64: %w", err)
+		pattern := "packmux-ks-*.keystore"
+		if isPEM {
+			pattern = "packmux-ks-*.pem"
 		}
-		tmp, err := os.CreateTemp("", "packmux-ks-*.keystore")
+		tmp, err := os.CreateTemp("", pattern)
 		if err != nil {
 			return nil, fmt.Errorf("create temp keystore: %w", err)
 		}
@@ -181,7 +200,7 @@ func ResolveKeystore(opts Options) (*ResolvedKeystore, error) {
 			Pass:     ksPass,
 			Alias:    ksAlias,
 			KeyPass:  keyPass,
-			IsDebug:  false,
+			IsPEM:    isPEM,
 			TempFile: tmpPath,
 		}, nil
 	}
@@ -190,25 +209,185 @@ func ResolveKeystore(opts Options) (*ResolvedKeystore, error) {
 		return nil, errors.New("signing parameters (--ks-pass/--ks-key-pass/--ks-alias or PACKMUX_KEY* env vars) set without a keystore (provide --keystore, PACKMUX_KEYSTORE, or PACKMUX_KEYSTORE_B64)")
 	}
 
-	home, err := os.UserHomeDir()
+	cacheDir, err := os.UserCacheDir()
 	if err != nil {
-		return nil, fmt.Errorf("resolve home directory: %w", err)
+		return nil, fmt.Errorf("resolve cache directory: %w", err)
 	}
-	debugPath := filepath.Join(home, ".config", "packmux", "debug.keystore")
+	debugPath := filepath.Join(cacheDir, "packmux", "debug.pem")
 	if _, err := os.Stat(debugPath); errors.Is(err, os.ErrNotExist) {
-		if err := GenerateKeystore(debugPath, defaultDebugAlias, defaultDebugPass, "CN=Packmux Debug,O=Packmux,C=US", false); err != nil {
-			return nil, fmt.Errorf("create debug keystore: %w", err)
+		if err := GeneratePEM(debugPath, "CN=Packmux Debug,O=Packmux,C=US", "rsa", false); err != nil {
+			return nil, fmt.Errorf("create debug key: %w", err)
 		}
 	} else if err != nil {
-		return nil, fmt.Errorf("stat debug keystore %s: %w", debugPath, err)
+		return nil, fmt.Errorf("stat debug key %s: %w", debugPath, err)
 	}
 	return &ResolvedKeystore{
 		Path:    debugPath,
-		Pass:    defaultDebugPass,
-		Alias:   defaultDebugAlias,
-		KeyPass: defaultDebugPass,
 		IsDebug: true,
+		IsPEM:   true,
 	}, nil
+}
+
+func GeneratePEM(path, dname, keyType string, force bool) error {
+	if !force {
+		if _, err := os.Stat(path); err == nil {
+			return fmt.Errorf("key %s already exists (pass --force to overwrite)", path)
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("stat key %s: %w", path, err)
+		}
+	}
+
+	var priv crypto.Signer
+	var err error
+	switch strings.ToLower(strings.TrimSpace(keyType)) {
+	case "", "rsa":
+		priv, err = rsa.GenerateKey(rand.Reader, 2048)
+	case "ecdsa", "p256":
+		priv, err = ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	default:
+		return fmt.Errorf("unsupported key type %q (expected 'rsa' or 'ecdsa')", keyType)
+	}
+	if err != nil {
+		return fmt.Errorf("generate %s key: %w", keyType, err)
+	}
+
+	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 127))
+	if err != nil {
+		return fmt.Errorf("generate cert serial: %w", err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber: serial,
+		Subject:      parseDName(dname),
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(10000 * 24 * time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+	}
+	certDER, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, priv.Public(), priv)
+	if err != nil {
+		return fmt.Errorf("create self-signed certificate: %w", err)
+	}
+	keyDER, err := x509.MarshalPKCS8PrivateKey(priv)
+	if err != nil {
+		return fmt.Errorf("marshal PKCS#8 private key: %w", err)
+	}
+
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return fmt.Errorf("create key directory: %w", err)
+	}
+
+	var buf bytes.Buffer
+	if err := pem.Encode(&buf, &pem.Block{Type: "PRIVATE KEY", Bytes: keyDER}); err != nil {
+		return fmt.Errorf("encode private key PEM: %w", err)
+	}
+	if err := pem.Encode(&buf, &pem.Block{Type: "CERTIFICATE", Bytes: certDER}); err != nil {
+		return fmt.Errorf("encode certificate PEM: %w", err)
+	}
+
+	if err := os.WriteFile(path, buf.Bytes(), 0o600); err != nil {
+		return fmt.Errorf("write PEM key %s: %w", path, err)
+	}
+	return os.Chmod(path, 0o600)
+}
+
+func LoadPEM(path string) (crypto.Signer, *x509.Certificate, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, nil, fmt.Errorf("read PEM key %s: %w", path, err)
+	}
+	var key crypto.Signer
+	var cert *x509.Certificate
+	rest := raw
+	for len(rest) > 0 {
+		var blk *pem.Block
+		blk, rest = pem.Decode(rest)
+		if blk == nil {
+			break
+		}
+		switch blk.Type {
+		case "PRIVATE KEY":
+			parsed, err := x509.ParsePKCS8PrivateKey(blk.Bytes)
+			if err != nil {
+				return nil, nil, fmt.Errorf("parse PKCS#8 private key: %w", err)
+			}
+			signerKey, ok := parsed.(crypto.Signer)
+			if !ok {
+				return nil, nil, fmt.Errorf("unsupported private key type %T", parsed)
+			}
+			key = signerKey
+		case "RSA PRIVATE KEY":
+			parsed, err := x509.ParsePKCS1PrivateKey(blk.Bytes)
+			if err != nil {
+				return nil, nil, fmt.Errorf("parse RSA private key: %w", err)
+			}
+			key = parsed
+		case "EC PRIVATE KEY":
+			parsed, err := x509.ParseECPrivateKey(blk.Bytes)
+			if err != nil {
+				return nil, nil, fmt.Errorf("parse EC private key: %w", err)
+			}
+			key = parsed
+		case "CERTIFICATE":
+			parsed, err := x509.ParseCertificate(blk.Bytes)
+			if err != nil {
+				return nil, nil, fmt.Errorf("parse certificate: %w", err)
+			}
+			cert = parsed
+		}
+	}
+	if key == nil {
+		return nil, nil, fmt.Errorf("PEM file %s missing private key block", path)
+	}
+	if cert == nil {
+		return nil, nil, fmt.Errorf("PEM file %s missing CERTIFICATE block", path)
+	}
+	return key, cert, nil
+}
+
+func isPEMFile(path string) bool {
+	if strings.EqualFold(filepath.Ext(path), ".pem") {
+		return true
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	var buf [32]byte
+	n, _ := f.Read(buf[:])
+	return isPEMBytes(buf[:n])
+}
+
+func isPEMBytes(data []byte) bool {
+	return bytes.HasPrefix(bytes.TrimSpace(data), []byte("-----BEGIN "))
+}
+
+func parseDName(dname string) pkix.Name {
+	name := pkix.Name{}
+	for _, part := range strings.Split(dname, ",") {
+		k, v, ok := strings.Cut(strings.TrimSpace(part), "=")
+		if !ok {
+			continue
+		}
+		v = strings.TrimSpace(v)
+		switch strings.ToUpper(strings.TrimSpace(k)) {
+		case "CN":
+			name.CommonName = v
+		case "O":
+			name.Organization = append(name.Organization, v)
+		case "OU":
+			name.OrganizationalUnit = append(name.OrganizationalUnit, v)
+		case "C":
+			name.Country = append(name.Country, v)
+		case "ST", "S":
+			name.Province = append(name.Province, v)
+		case "L":
+			name.Locality = append(name.Locality, v)
+		}
+	}
+	if name.CommonName == "" && len(name.Organization) == 0 {
+		name.CommonName = "Packmux App"
+	}
+	return name
 }
 
 func GenerateKeystore(path, alias, pass, dname string, force bool) error {
@@ -227,7 +406,7 @@ func GenerateKeystore(path, alias, pass, dname string, force bool) error {
 	}
 	keytool, err := exec.LookPath("keytool")
 	if err != nil {
-		return errors.New("keytool not found in PATH")
+		return errors.New("keytool not found in PATH (use --out release.pem for pure-Go key generation)")
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return fmt.Errorf("create keystore directory: %w", err)
@@ -251,10 +430,7 @@ func GenerateKeystore(path, alias, pass, dname string, force bool) error {
 	if err != nil {
 		return fmt.Errorf("keytool failed: %w", err)
 	}
-	if err := os.Chmod(path, 0o600); err != nil {
-		return fmt.Errorf("chmod keystore: %w", err)
-	}
-	return nil
+	return os.Chmod(path, 0o600)
 }
 
 func RandomPassword(length int) (string, error) {
@@ -334,10 +510,6 @@ func compareVersion(a, b string) int {
 		}
 	}
 	return strings.Compare(a, b)
-}
-
-func runCmd(name string, args ...string) error {
-	return runCmdEnv(nil, name, args...)
 }
 
 func runCmdEnv(extraEnv []string, name string, args ...string) error {

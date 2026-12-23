@@ -35,10 +35,11 @@ type initJSONOutput struct {
 }
 
 type doctorToolStatus struct {
-	Name  string `json:"name"`
-	OK    bool   `json:"ok"`
-	Path  string `json:"path,omitempty"`
-	Error string `json:"error,omitempty"`
+	Name     string `json:"name"`
+	OK       bool   `json:"ok"`
+	Optional bool   `json:"optional,omitempty"`
+	Path     string `json:"path,omitempty"`
+	Note     string `json:"note,omitempty"`
 }
 
 type doctorTemplateStatus struct {
@@ -297,45 +298,63 @@ func runBuild(args []string) error {
 
 func runKeygen(args []string) error {
 	fs := flag.NewFlagSet("keygen", flag.ContinueOnError)
-	outPath := fs.String("out", "packmux-release.keystore", "output keystore path")
-	alias := fs.String("alias", "packmux", "keystore key alias")
-	pass := fs.String("pass", "", "keystore password (random 24-char password if omitted)")
+	outPath := fs.String("out", "release.pem", "output key path (.pem for pure-Go, or .keystore/.jks for legacy keytool)")
+	keyType := fs.String("type", "rsa", "key type for .pem output: rsa or ecdsa")
+	alias := fs.String("alias", "packmux", "keystore key alias (legacy .keystore/.jks only)")
+	pass := fs.String("pass", "", "keystore password (legacy .keystore/.jks only; random if omitted)")
 	dname := fs.String("dname", "CN=Packmux App,O=Packmux,C=US", "certificate distinguished name")
-	printCI := fs.Bool("print-ci", false, "print base64 keystore and GitHub Secrets names")
-	force := fs.Bool("force", false, "overwrite existing keystore")
+	printCI := fs.Bool("print-ci", false, "print base64 key and GitHub Secrets names")
+	force := fs.Bool("force", false, "overwrite existing key")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 
-	generatedPass := false
-	ksPass := *pass
-	if ksPass == "" {
-		var err error
-		ksPass, err = signer.RandomPassword(24)
-		if err != nil {
+	ext := strings.ToLower(filepath.Ext(*outPath))
+	if ext == ".keystore" || ext == ".jks" {
+		generatedPass := false
+		ksPass := *pass
+		if ksPass == "" {
+			var err error
+			ksPass, err = signer.RandomPassword(24)
+			if err != nil {
+				return err
+			}
+			generatedPass = true
+		}
+
+		if err := signer.GenerateKeystore(*outPath, *alias, ksPass, *dname, *force); err != nil {
 			return err
 		}
-		generatedPass = true
+
+		fmt.Printf("created keystore %s (alias: %s)\n", *outPath, *alias)
+		if generatedPass {
+			fmt.Printf("password: %s\n", ksPass)
+		}
+		if *printCI {
+			raw, err := os.ReadFile(*outPath)
+			if err != nil {
+				return fmt.Errorf("read keystore %s: %w", *outPath, err)
+			}
+			fmt.Println("GitHub Secrets:")
+			fmt.Printf("PACKMUX_KEYSTORE_B64=%s\n", base64.StdEncoding.EncodeToString(raw))
+			fmt.Printf("PACKMUX_KEYSTORE_PASS=%s\n", ksPass)
+			fmt.Printf("PACKMUX_KEY_ALIAS=%s\n", *alias)
+			fmt.Printf("PACKMUX_KEY_PASS=%s\n", ksPass)
+		}
+		return nil
 	}
 
-	if err := signer.GenerateKeystore(*outPath, *alias, ksPass, *dname, *force); err != nil {
+	if err := signer.GeneratePEM(*outPath, *dname, *keyType, *force); err != nil {
 		return err
 	}
-
-	fmt.Printf("created keystore %s (alias: %s)\n", *outPath, *alias)
-	if generatedPass {
-		fmt.Printf("password: %s\n", ksPass)
-	}
+	fmt.Printf("created PEM key %s (%s)\n", *outPath, strings.ToLower(*keyType))
 	if *printCI {
 		raw, err := os.ReadFile(*outPath)
 		if err != nil {
-			return fmt.Errorf("read keystore %s: %w", *outPath, err)
+			return fmt.Errorf("read key %s: %w", *outPath, err)
 		}
 		fmt.Println("GitHub Secrets:")
 		fmt.Printf("PACKMUX_KEYSTORE_B64=%s\n", base64.StdEncoding.EncodeToString(raw))
-		fmt.Printf("PACKMUX_KEYSTORE_PASS=%s\n", ksPass)
-		fmt.Printf("PACKMUX_KEY_ALIAS=%s\n", *alias)
-		fmt.Printf("PACKMUX_KEY_PASS=%s\n", ksPass)
 	}
 	return nil
 }
@@ -347,65 +366,65 @@ func runDoctor(args []string) error {
 		return err
 	}
 
-	checks := []struct {
-		name   string
-		lookup func() (string, error)
-	}{
-		{"apktool", func() (string, error) { return exec.LookPath("apktool") }},
-		{"keytool", func() (string, error) { return exec.LookPath("keytool") }},
-		{"zipalign", func() (string, error) { return signer.FindBuildTool("zipalign") }},
-		{"apksigner", func() (string, error) { return signer.FindBuildTool("apksigner") }},
+	tools := []doctorToolStatus{
+		{Name: "axml", OK: true, Path: "built-in", Note: "binary AndroidManifest.xml patcher"},
+		{Name: "apkzip", OK: true, Path: "built-in", Note: "4-byte / 4096-byte aligned ZIP packager"},
+		{Name: "apksig", OK: true, Path: "built-in", Note: "APK Signature Scheme v2 signer (RSA/ECDSA)"},
+		{Name: "keygen", OK: true, Path: "built-in", Note: "PEM RSA-2048 / ECDSA P-256 generator"},
 	}
 
-	tools := make([]doctorToolStatus, 0, len(checks))
-	missing := 0
-	for _, c := range checks {
+	optional := []struct {
+		name   string
+		note   string
+		lookup func() (string, error)
+	}{
+		{"adb", "optional (device install/testing)", func() (string, error) { return exec.LookPath("adb") }},
+		{"apksigner", "optional (legacy .keystore/.jks/.p12 fallback)", func() (string, error) { return signer.FindBuildTool("apksigner") }},
+		{"keytool", "optional (legacy .keystore/.jks generation)", func() (string, error) { return exec.LookPath("keytool") }},
+	}
+	for _, c := range optional {
 		p, err := c.lookup()
 		if err != nil {
-			tools = append(tools, doctorToolStatus{Name: c.name, OK: false, Error: err.Error()})
-			missing++
+			tools = append(tools, doctorToolStatus{Name: c.name, OK: false, Optional: true, Note: c.note})
 			continue
 		}
-		tools = append(tools, doctorToolStatus{Name: c.name, OK: true, Path: p})
+		tools = append(tools, doctorToolStatus{Name: c.name, OK: true, Optional: true, Path: p, Note: c.note})
 	}
 	tplStatus := checkTemplateStatus()
 
 	if *jsonOut {
-		if err := printJSON(doctorJSONOutput{
-			OK:       missing == 0,
+		return printJSON(doctorJSONOutput{
+			OK:       true,
 			Tools:    tools,
 			Template: tplStatus,
-		}); err != nil {
-			return err
-		}
-	} else {
-		for _, t := range tools {
-			if !t.OK {
-				fmt.Printf("[missing] %-10s %s\n", t.Name, t.Error)
-				continue
-			}
-			fmt.Printf("[ok]      %-10s %s\n", t.Name, t.Path)
-		}
-		switch tplStatus.Status {
-		case "env":
-			fmt.Printf("[ok]      %-10s %s (PACKMUX_TEMPLATE)\n", tplStatus.Name, tplStatus.Path)
-		case "local":
-			fmt.Printf("[ok]      %-10s %s (local)\n", tplStatus.Name, tplStatus.Path)
-		case "cached":
-			fmt.Printf("[ok]      %-10s %s (cached)\n", tplStatus.Name, tplStatus.Path)
-		case "missing":
-			fmt.Printf("[missing] %-10s %s\n", tplStatus.Name, tplStatus.Error)
-		default:
-			if tplStatus.Error != "" {
-				fmt.Printf("[info]    %-10s %s\n", tplStatus.Name, tplStatus.Error)
-			} else {
-				fmt.Printf("[info]    %-10s not cached (%s; auto-downloads on build)\n", tplStatus.Name, tplStatus.Path)
-			}
-		}
+		})
 	}
 
-	if missing > 0 {
-		return fmt.Errorf("%d required tool(s) missing", missing)
+	for _, t := range tools {
+		switch {
+		case t.OK && !t.Optional:
+			fmt.Printf("[ok]       %-10s %s (%s)\n", t.Name, t.Path, t.Note)
+		case t.OK && t.Optional:
+			fmt.Printf("[ok]       %-10s %s (%s)\n", t.Name, t.Path, t.Note)
+		default:
+			fmt.Printf("[optional] %-10s not found — %s\n", t.Name, t.Note)
+		}
+	}
+	switch tplStatus.Status {
+	case "env":
+		fmt.Printf("[ok]       %-10s %s (PACKMUX_TEMPLATE)\n", tplStatus.Name, tplStatus.Path)
+	case "local":
+		fmt.Printf("[ok]       %-10s %s (local)\n", tplStatus.Name, tplStatus.Path)
+	case "cached":
+		fmt.Printf("[ok]       %-10s %s (cached)\n", tplStatus.Name, tplStatus.Path)
+	case "missing":
+		fmt.Printf("[missing]  %-10s %s\n", tplStatus.Name, tplStatus.Error)
+	default:
+		if tplStatus.Error != "" {
+			fmt.Printf("[info]     %-10s %s\n", tplStatus.Name, tplStatus.Error)
+		} else {
+			fmt.Printf("[info]     %-10s not cached (%s; auto-downloads on build)\n", tplStatus.Name, tplStatus.Path)
+		}
 	}
 	return nil
 }
